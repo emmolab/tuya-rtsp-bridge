@@ -276,18 +276,7 @@ func (wb *WebRTCBridge) setupPeerConnection(webRTCConfig *tuya.WebRTCConfig) err
 					wb.waiter.Done(nil)
 				}
 			} else {
-				packet := &rtp.Packet{}
-				if err := packet.Unmarshal(msg.Data); err != nil {
-					// skip
-					return
-				}
-
-				switch packet.SSRC {
-				case wb.rtpForwarder.videoSSRC:
-					wb.rtpForwarder.ForwardVideoPacket(packet)
-				case wb.rtpForwarder.audioSSRC:
-					wb.rtpForwarder.ForwardAudioPacket(packet)
-				}
+				wb.forwardDataChannelRTP(msg.Data)
 			}
 		})
 
@@ -320,10 +309,7 @@ func (wb *WebRTCBridge) setupPeerConnection(webRTCConfig *tuya.WebRTCConfig) err
 		if state == pion.PeerConnectionStateConnected {
 			core.Logger.Info().Msgf("WebRTC connection established")
 
-			if !wb.isHEVC && wb.resolution == "hd" {
-				_ = wb.cameraClient.SendResolution(0)
-				wb.waiter.Done(nil)
-			}
+			wb.handleConnected()
 		}
 	})
 
@@ -365,6 +351,33 @@ func (wb *WebRTCBridge) setupPeerConnection(webRTCConfig *tuya.WebRTCConfig) err
 	})
 
 	return nil
+}
+
+// RTP-based streams are ready when WebRTC connects, including the SD profile.
+// HEVC data-channel streams finish setup after their codec handshake instead.
+func (wb *WebRTCBridge) handleConnected() {
+	if wb.isHEVC {
+		return
+	}
+	if wb.resolution == "hd" && wb.cameraClient != nil {
+		_ = wb.cameraClient.SendResolution(0)
+	}
+	wb.waiter.Done(nil)
+}
+
+func (wb *WebRTCBridge) forwardDataChannelRTP(data []byte) {
+	packet := &rtp.Packet{}
+	if err := packet.Unmarshal(data); err != nil {
+		return
+	}
+	videoSSRC, audioSSRC := wb.rtpForwarder.streamSSRC()
+	switch packet.SSRC {
+	case videoSSRC:
+		wb.lastVideo.Store(time.Now().UnixNano())
+		wb.rtpForwarder.ForwardVideoPacket(packet)
+	case audioSSRC:
+		wb.rtpForwarder.ForwardAudioPacket(packet)
+	}
 }
 
 func (wb *WebRTCBridge) setupMQTTCameraClient(webRTCConfig *tuya.WebRTCConfig) {
@@ -608,8 +621,7 @@ func (wb *WebRTCBridge) probe(msg pion.DataChannelMessage) (bool, error) {
 			return false, err
 		}
 
-		wb.rtpForwarder.videoSSRC = recvMessage.Video.SSRC
-		wb.rtpForwarder.audioSSRC = recvMessage.Audio.SSRC
+		wb.rtpForwarder.setStreamSSRC(recvMessage.Video.SSRC, recvMessage.Audio.SSRC)
 
 		completeMsg, _ := json.Marshal(tuya.DataChannelMessage{
 			Type: "complete",

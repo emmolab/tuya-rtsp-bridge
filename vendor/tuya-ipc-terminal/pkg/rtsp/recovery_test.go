@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pion/rtp"
 	"tuya-ipc-terminal/pkg/core"
 	"tuya-ipc-terminal/pkg/storage"
 )
@@ -77,4 +78,56 @@ func TestPartialBridgeIsStoppedAndStallsAreDetected(t *testing.T) {
 	if bridge.ctx.Err() == nil {
 		t.Fatal("partially started bridge was not canceled")
 	}
+}
+
+func TestSDConnectionCompletesWithoutWaitingForTimeout(t *testing.T) {
+	bridge := NewWebRTCBridge(&storage.CameraInfo{}, "sd", nil, nil)
+	bridge.handleConnected()
+	done := make(chan error, 1)
+	go func() { done <- bridge.waiter.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("connected SD stream remained blocked")
+	}
+}
+
+func TestHEVCDataChannelVideoResetsStallTimer(t *testing.T) {
+	bridge := NewWebRTCBridge(&storage.CameraInfo{}, "hd", nil, nil)
+	bridge.rtpForwarder.setStreamSSRC(10, 20)
+	bridge.lastVideo.Store(time.Now().Add(-2 * time.Minute).UnixNano())
+	packet := &rtp.Packet{Header: rtp.Header{Version: 2, SSRC: 10}, Payload: []byte{1}}
+	data, err := packet.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bridge.forwardDataChannelRTP(data)
+	if bridge.videoStalled(time.Now()) {
+		t.Fatal("received HEVC video did not reset the stall timer")
+	}
+}
+
+func TestConcurrentDataChannelVideoAndShutdown(t *testing.T) {
+	bridge := NewWebRTCBridge(&storage.CameraInfo{}, "hd", nil, nil)
+	bridge.rtpForwarder.setStreamSSRC(10, 20)
+	packet := &rtp.Packet{Header: rtp.Header{Version: 2, SSRC: 10}, Payload: []byte{1}}
+	data, err := packet.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 100; j++ {
+				bridge.forwardDataChannelRTP(data)
+			}
+		}()
+	}
+	bridge.rtpForwarder.Stop()
+	wg.Wait()
 }

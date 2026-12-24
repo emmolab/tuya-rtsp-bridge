@@ -11,7 +11,7 @@ RUN go build -trimpath -ldflags="-s -w" -o /out/tuya-ipc-terminal .
 
 FROM python:3.12-slim-bookworm
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg ca-certificates procps gosu \
+    && apt-get install -y --no-install-recommends ca-certificates procps gosu \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 1000 --shell /usr/sbin/nologin bridge
 
@@ -22,11 +22,12 @@ RUN pip install --no-cache-dir -r /app/requirements-docker.txt
 COPY src /app/src
 COPY web /app/web
 COPY docker-entrypoint.sh /app/docker-entrypoint.sh
+COPY --from=mwader/static-ffmpeg:7.1.1 /ffmpeg /usr/local/bin/ffmpeg
+COPY --from=mwader/static-ffmpeg:7.1.1 /ffprobe /usr/local/bin/ffprobe
 COPY --from=ghcr.io/alexxit/go2rtc:1.10.0 /usr/local/bin/go2rtc /app/bin/go2rtc
 COPY --from=engine /out/tuya-ipc-terminal /app/bin/tuya-ipc-terminal
-RUN chmod 755 /app/bin/tuya-ipc-terminal \
-    && mkdir -p /data/tuya-rtsp-bridge /config/tuya-rtsp-bridge \
-    && chown -R bridge:bridge /app /data /config
+RUN mkdir -p /app/web/live /data/tuya-rtsp-bridge /config/tuya-rtsp-bridge \
+    && chown bridge:bridge /app/web/live /data/tuya-rtsp-bridge /config/tuya-rtsp-bridge
 
 ENV TUYA_BRIDGE_ROOT=/app \
     PYTHONPATH=/app/src \

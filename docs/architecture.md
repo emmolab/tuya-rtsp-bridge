@@ -27,7 +27,7 @@
 | Engine | `vendor/tuya-ipc-terminal` | WebRTC → RTSP (MIT, seydx) |
 | PTZ | `src/local_ptz.py` | TCP 6668, DP 119/116 |
 | Preview | `src/preview.py` | VLC embed, no transcode |
-| Watchdog | `src/rtsp_watchdog.py` | Restart engine if HD goes silent |
+| Watchdog | `src/rtsp_watchdog.py` | Restart the RTSP engine if its listener stops |
 
 User data (`%APPDATA%\TuyaRtspBridge`) is separate from the install dir so upgrades do not wipe logins.
 

@@ -216,7 +216,14 @@ Docker builds include go2rtc 1.10.0. For other installations, put go2rtc on PATH
 
 In a source checkout started with `launch.sh` or `launch.bat`, open the admin page and choose **Update Python dependencies**. The updater upgrades packages listed in `requirements.txt` inside the app's `.venv`. Its status appears on the page. Restart the app after a successful update.
 
-For Docker, run `docker compose build --no-cache` and then `docker compose up -d` to reinstall dependencies and recreate the container. For Docker Desktop, include `-f docker-compose.ports.yml` in both commands. Home Assistant add-on installations update through the add-on. Packaged installations use a new installer release. These methods also update bundled components when the corresponding image or release changes.
+For ordinary Docker updates, use `docker compose up -d --build`; Docker reuses unchanged layers. To reinstall Python dependencies, run:
+
+```bash
+docker compose build --no-cache
+docker compose up -d
+```
+
+The `--no-cache` option rebuilds every layer, including system packages; it is not needed for ordinary rebuilds. For Docker Desktop, include `-f docker-compose.ports.yml` in both commands. Home Assistant add-on installations update through the add-on. Packaged installations use a new installer release.
 
 
 ### Microphone access and HTTPS

@@ -93,6 +93,11 @@ loads `libvlc` dynamically.
 
 Linux packages these from the distro instead.
 
+The Docker image includes FFmpeg and FFprobe 7.1.1 from
+[`mwader/static-ffmpeg`](https://github.com/wader/static-ffmpeg), built with
+GPL and version 3 options. Source and build configuration are available from
+that project. These static binaries perform software encoding and decoding.
+
 Inno Setup is used only to *build* the Windows installer. It is not shipped
 as a library. The Inno license still allows any purpose, including commercial
 applications; a paid Inno key is requested for commercial users of the

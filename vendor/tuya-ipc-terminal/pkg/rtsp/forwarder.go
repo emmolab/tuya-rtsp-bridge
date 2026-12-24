@@ -77,6 +77,18 @@ func NewRTPForwarder() *RTPForwarder {
 	}
 }
 
+func (rf *RTPForwarder) setStreamSSRC(video, audio uint32) {
+	rf.mutex.Lock()
+	defer rf.mutex.Unlock()
+	rf.videoSSRC, rf.audioSSRC = video, audio
+}
+
+func (rf *RTPForwarder) streamSSRC() (uint32, uint32) {
+	rf.mutex.RLock()
+	defer rf.mutex.RUnlock()
+	return rf.videoSSRC, rf.audioSSRC
+}
+
 func (rf *RTPForwarder) AddUDPClient(sessionID string, videoRTPPort, audioRTPPort int) error {
 	rf.mutex.Lock()
 	defer rf.mutex.Unlock()
@@ -263,8 +275,8 @@ func (rf *RTPForwarder) removeClientLocked(sessionID string) {
 }
 
 func (rf *RTPForwarder) ForwardVideoPacket(packet *rtp.Packet) {
-	rf.mutex.RLock()
-	defer rf.mutex.RUnlock()
+	rf.mutex.Lock()
+	defer rf.mutex.Unlock()
 
 	if len(rf.clients) == 0 {
 		return
@@ -306,8 +318,8 @@ func (rf *RTPForwarder) ForwardVideoPacket(packet *rtp.Packet) {
 }
 
 func (rf *RTPForwarder) ForwardAudioPacket(packet *rtp.Packet) {
-	rf.mutex.RLock()
-	defer rf.mutex.RUnlock()
+	rf.mutex.Lock()
+	defer rf.mutex.Unlock()
 
 	if len(rf.clients) == 0 {
 		return

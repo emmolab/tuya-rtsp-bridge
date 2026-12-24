@@ -3,6 +3,10 @@
 Headless: web UI `:8787` + RTSP `:8554`. No desktop GUI, no VLC inside the image.
 
 Session files stay in `./data` and `./config` next to the compose file — never in the image.
+The image bundles static FFmpeg/FFprobe binaries for software transcoding; they
+do not provide GPU hardware acceleration. Their version is pinned in the
+Dockerfile, so updating it requires changing that version. Normal rebuilds
+reuse cached layers.
 On startup the container prepares the bridge directories in these mounts and
 then runs the application as the unprivileged `bridge` user. Existing session
 files are retained. If running the container with a custom user, ensure that

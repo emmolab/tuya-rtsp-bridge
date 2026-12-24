@@ -1,4 +1,4 @@
-"""Restart RTSP engine if HD streams go silent. Camera list from /api/state."""
+"""Restart the RTSP engine if its listener stops."""
 from __future__ import annotations
 
 import json
@@ -7,9 +7,8 @@ import socket
 import subprocess
 import time
 import urllib.request
-from pathlib import Path
 
-from paths import engine_exe, ffmpeg_exe, user_data
+from paths import engine_exe, user_data
 from procutil import creationflags, kill_engine, pid_alive
 
 LOCK = user_data() / "rtsp_watchdog.lock"
@@ -54,51 +53,6 @@ def bridge_state() -> dict:
         return {}
 
 
-def cameras(state: dict) -> list[str]:
-    out = []
-    for cam in state.get("cameras") or []:
-        url = cam.get("rtspHd") or ""
-        if "/hd" in url:
-            name = url.rsplit("/", 2)[-2]
-            if name:
-                out.append(name)
-    return out
-
-
-def ffmpeg() -> Path | None:
-    return ffmpeg_exe()
-
-
-def cam_bytes(ff: Path, cam: str) -> int:
-    """Probe SD first (H.264, reliable byte count), fall back to HD."""
-    dest = user_data() / "tmp" / f"wd_{cam}.ts"
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    flags = creationflags()
-    for stream in ("sd", "hd"):
-        if dest.exists():
-            dest.unlink()
-        try:
-            subprocess.run(
-                [
-                    str(ff), "-hide_banner", "-loglevel", "error",
-                    "-rtsp_transport", "tcp", "-timeout", "8000000", "-t", "3",
-                    "-i", f"rtsp://127.0.0.1:8554/{cam}/{stream}",
-                    "-an", "-c", "copy", "-y", str(dest),
-                ],
-                capture_output=True,
-                timeout=16,
-                creationflags=flags,
-            )
-        except Exception:
-            continue
-        n = dest.stat().st_size if dest.exists() else 0
-        if dest.exists():
-            dest.unlink()
-        if n > 5000:
-            return n
-    return 0
-
-
 def restart_engine() -> None:
     flags = creationflags()
     kill_engine()
@@ -130,22 +84,6 @@ def tick() -> None:
         log("8554 down → restart")
         restart_engine()
         return
-    ff = ffmpeg()
-    cams = cameras(state)
-    if not ff or len(cams) < 1:
-        return
-    ok = 0
-    for cam in cams:
-        n = cam_bytes(ff, cam)
-        if n > 5000:
-            ok += 1
-    need = 1  # never require majority — offline/low-power cams must not thrash restarts
-    log(f"probe cams={len(cams)} ok={ok}")
-    if ok < need:
-        log("media dead → restart")
-        restart_engine()
-    elif ok < len(cams):
-        log(f"partial ok={ok}/{len(cams)} (no restart)")
 
 
 def main() -> None:

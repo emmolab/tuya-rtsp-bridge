@@ -53,7 +53,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "rtsp_engine": "RTSP engine",
         "rtsp_engine_d": ":8554 for Agent / Frigate",
         "watchdog": "Watchdog",
-        "watchdog_d": "restarts dead streams",
+        "watchdog_d": "restarts the stopped RTSP engine",
         "hls": "HLS / VLC",
         "hls_d": "expensive x264 transcode",
         "archive": "Bridge archive",
