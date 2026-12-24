@@ -362,10 +362,12 @@ func (s *RTSPServer) handleSetup(client *RTSPClient, request *RTSPRequest) {
 		}
 
 		if isVideoTrack {
+			client.videoControlURL = request.URL
 			client.videoRTPChannel = rtpChannel
 			client.videoRTCPChannel = rtcpChannel
 			core.Logger.Trace().Msgf("Setup video track - RTP channel: %d, RTCP channel: %d", rtpChannel, rtcpChannel)
 		} else if isAudioTrack {
+			client.audioControlURL = request.URL
 			client.audioRTPChannel = rtpChannel
 			client.audioRTCPChannel = rtcpChannel
 			core.Logger.Trace().Msgf("Setup audio track - RTP channel: %d, RTCP channel: %d", rtpChannel, rtcpChannel)
@@ -380,7 +382,8 @@ func (s *RTSPServer) handleSetup(client *RTSPClient, request *RTSPRequest) {
 
 		// For TCP, add/update client after each setup
 		err := client.stream.webrtcBridge.rtpForwarder.AddTCPClient(client.session, client.conn,
-			client.videoRTPChannel, client.audioRTPChannel, client.backAudioRTPChannel)
+			client.videoRTPChannel, client.audioRTPChannel, client.backAudioRTPChannel,
+			client.videoControlURL != "", client.audioControlURL != "")
 		if err != nil {
 			core.Logger.Error().Err(err).Msg("Error adding TCP RTP client")
 			sendRTSPResponse(client.conn, 500, "Internal Server Error", nil,
@@ -414,10 +417,12 @@ func (s *RTSPServer) handleSetup(client *RTSPClient, request *RTSPRequest) {
 
 		// Store client ports based on track type
 		if isVideoTrack {
+			client.videoControlURL = request.URL
 			client.videoRTPPort = clientRTPPort
 			client.videoRTCPPort = clientRTCPPort
 			core.Logger.Trace().Msgf("Setup video track - Client RTP port: %d, RTCP port: %d", clientRTPPort, clientRTCPPort)
 		} else if isAudioTrack {
+			client.audioControlURL = request.URL
 			client.audioRTPPort = clientRTPPort
 			client.audioRTCPPort = clientRTCPPort
 			core.Logger.Trace().Msgf("Setup audio track - Client RTP port: %d, RTCP port: %d", clientRTPPort, clientRTCPPort)
@@ -491,15 +496,34 @@ func (s *RTSPServer) handlePlay(client *RTSPClient, request *RTSPRequest) {
 		sendRTSPResponse(client.conn, 454, "Session Not Found", nil, "")
 		return
 	}
+	var tracks []string
+	if client.videoControlURL != "" {
+		tracks = append(tracks, fmt.Sprintf("url=%s;seq=1", client.videoControlURL))
+	}
+	if client.audioControlURL != "" {
+		tracks = append(tracks, fmt.Sprintf("url=%s;seq=1", client.audioControlURL))
+	}
+	if len(tracks) == 0 || client.stream == nil || client.stream.webrtcBridge == nil {
+		sendRTSPResponse(client.conn, 455, "Method Not Valid in This State", map[string]string{"CSeq": strconv.Itoa(request.CSeq)}, "")
+		return
+	}
 
 	headers := map[string]string{
 		"CSeq":     strconv.Itoa(request.CSeq),
 		"Session":  client.session,
 		"Range":    "npt=0.000-",
-		"RTP-Info": fmt.Sprintf("url=%s;seq=1;rtptime=0", request.URL),
+		"RTP-Info": strings.Join(tracks, ","),
 	}
 
-	sendRTSPResponse(client.conn, 200, "OK", headers, "")
+	if err := client.stream.webrtcBridge.rtpForwarder.StartClient(client.session, func() error {
+		return sendRTSPResponse(client.conn, 200, "OK", headers, "")
+	}); err != nil {
+		core.Logger.Error().Err(err).Msg("Failed to start RTSP client")
+		return
+	}
+	if client.stream != nil && client.stream.webrtcBridge != nil {
+		client.stream.webrtcBridge.requestVideoKeyframe()
+	}
 
 	core.Logger.Info().Msgf("Starting RTSP stream for client %s", client.session)
 }

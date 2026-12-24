@@ -47,6 +47,8 @@ type RTSPClient struct {
 	backAudioRTPChannel  byte
 	backAudioRTCPChannel byte
 	setupCount           int
+	videoControlURL      string
+	audioControlURL      string
 }
 
 type CameraStream struct {

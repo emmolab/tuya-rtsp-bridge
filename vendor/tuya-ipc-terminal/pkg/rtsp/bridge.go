@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/pion/rtcp"
 	pion "github.com/pion/webrtc/v4"
 	"golang.org/x/net/publicsuffix"
 
@@ -47,6 +48,10 @@ type WebRTCBridge struct {
 	waiter    utils.Waiter
 	mutex     sync.RWMutex
 	lastVideo atomic.Int64
+	videoSSRC atomic.Uint32
+	lastPLI   atomic.Int64
+	wantPLI   atomic.Bool
+	sendPLI   func(uint32) error
 
 	// Context for cancellation
 	ctx    context.Context
@@ -257,6 +262,9 @@ func (wb *WebRTCBridge) setupPeerConnection(webRTCConfig *tuya.WebRTCConfig) err
 	if err != nil {
 		return fmt.Errorf("failed to create peer connection: %v", err)
 	}
+	wb.sendPLI = func(ssrc uint32) error {
+		return wb.peerConnection.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: ssrc}})
+	}
 
 	// On HEVC, use DataChannel to receive video/audio
 	if wb.isHEVC {
@@ -320,6 +328,8 @@ func (wb *WebRTCBridge) setupPeerConnection(webRTCConfig *tuya.WebRTCConfig) err
 
 		if track.Kind() == pion.RTPCodecTypeVideo {
 			wb.videoTrack = track
+			wb.videoSSRC.Store(uint32(track.SSRC()))
+			wb.sendPendingKeyframe()
 
 			if !wb.isHEVC {
 				go wb.handleVideoTrack(track)
@@ -351,6 +361,34 @@ func (wb *WebRTCBridge) setupPeerConnection(webRTCConfig *tuya.WebRTCConfig) err
 	})
 
 	return nil
+}
+
+// Request a keyframe for a new RTSP viewer without flooding the camera when
+// several clients join together. Cameras may choose not to honor RTCP PLI.
+func (wb *WebRTCBridge) requestVideoKeyframe() {
+	wb.wantPLI.Store(true)
+	wb.sendPendingKeyframe()
+}
+
+func (wb *WebRTCBridge) sendPendingKeyframe() {
+	if !wb.wantPLI.Load() {
+		return
+	}
+	ssrc := wb.videoSSRC.Load()
+	if ssrc == 0 || wb.sendPLI == nil || wb.ctx.Err() != nil {
+		return
+	}
+	now := time.Now().UnixNano()
+	previous := wb.lastPLI.Load()
+	if previous != 0 && now-previous < int64(time.Second) {
+		time.AfterFunc(time.Duration(int64(time.Second)-(now-previous)), wb.sendPendingKeyframe)
+		return
+	}
+	if wb.lastPLI.CompareAndSwap(previous, now) && wb.wantPLI.Swap(false) {
+		if err := wb.sendPLI(ssrc); err != nil {
+			core.Logger.Debug().Err(err).Msg("Unable to request a camera keyframe")
+		}
+	}
 }
 
 // RTP-based streams are ready when WebRTC connects, including the SD profile.

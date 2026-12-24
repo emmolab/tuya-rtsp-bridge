@@ -38,6 +38,13 @@ type RTPForwarder struct {
 type RTPClient struct {
 	sessionID     string
 	transportMode TransportMode
+	playing       bool
+	videoSetup    bool
+	audioSetup    bool
+	videoBaseSet  bool
+	audioBaseSet  bool
+	videoBase     uint16
+	audioBase     uint16
 
 	// UDP transport - Outgoing connections (server -> client)
 	videoConn *net.UDPConn // For sending video to client
@@ -214,7 +221,7 @@ func (rf *RTPForwarder) SetupUDPBackchannel(sessionID string, clientPort int) (i
 	return portPair.RTPPort, nil
 }
 
-func (rf *RTPForwarder) AddTCPClient(sessionID string, conn net.Conn, videoRTPChannel, audioRTPChannel, backAudioRTPChannel byte) error {
+func (rf *RTPForwarder) AddTCPClient(sessionID string, conn net.Conn, videoRTPChannel, audioRTPChannel, backAudioRTPChannel byte, videoSetup, audioSetup bool) error {
 	rf.mutex.Lock()
 	defer rf.mutex.Unlock()
 
@@ -225,6 +232,8 @@ func (rf *RTPForwarder) AddTCPClient(sessionID string, conn net.Conn, videoRTPCh
 		existingClient.videoRTPChannel = videoRTPChannel
 		existingClient.audioRTPChannel = audioRTPChannel
 		existingClient.backAudioRTPChannel = backAudioRTPChannel
+		existingClient.videoSetup = videoSetup
+		existingClient.audioSetup = audioSetup
 		existingClient.lastActivity = time.Now()
 		return nil
 	}
@@ -236,6 +245,8 @@ func (rf *RTPForwarder) AddTCPClient(sessionID string, conn net.Conn, videoRTPCh
 		videoRTPChannel:     videoRTPChannel,
 		audioRTPChannel:     audioRTPChannel,
 		backAudioRTPChannel: backAudioRTPChannel,
+		videoSetup:          videoSetup,
+		audioSetup:          audioSetup,
 		lastActivity:        time.Now(),
 	}
 
@@ -243,6 +254,23 @@ func (rf *RTPForwarder) AddTCPClient(sessionID string, conn net.Conn, videoRTPCh
 
 	core.Logger.Trace().Msgf("Added TCP RTP client %s (video channel:%d, audio channel:%d, back audio channel:%d)",
 		sessionID, videoRTPChannel, audioRTPChannel, backAudioRTPChannel)
+	return nil
+}
+
+// StartClient serializes the PLAY response with forwarding, so no media can
+// precede it. Each track's first outgoing sequence number is one.
+func (rf *RTPForwarder) StartClient(sessionID string, respond func() error) error {
+	rf.mutex.Lock()
+	defer rf.mutex.Unlock()
+	client, ok := rf.clients[sessionID]
+	if !ok {
+		return fmt.Errorf("RTP client %s not found", sessionID)
+	}
+	if err := respond(); err != nil {
+		return err
+	}
+	client.videoBaseSet, client.audioBaseSet = false, false
+	client.playing = true
 	return nil
 }
 
@@ -282,15 +310,23 @@ func (rf *RTPForwarder) ForwardVideoPacket(packet *rtp.Packet) {
 		return
 	}
 
-	// Serialize packet
-	data, err := packet.Marshal()
-	if err != nil {
-		core.Logger.Error().Err(err).Msg("Error marshaling video RTP packet")
-		return
-	}
-
 	// Forward to all clients
 	for sessionID, client := range rf.clients {
+		if !client.playing || (client.transportMode == TransportTCP && !client.videoSetup) || (client.transportMode == TransportUDP && client.videoConn == nil) {
+			continue
+		}
+		if !client.videoBaseSet {
+			client.videoBase = packet.SequenceNumber - 1
+			client.videoBaseSet = true
+		}
+		videoPacket := *packet
+		videoPacket.PayloadType = 96
+		videoPacket.SequenceNumber -= client.videoBase
+		data, err := videoPacket.Marshal()
+		if err != nil {
+			core.Logger.Error().Err(err).Msg("Error marshaling video RTP packet")
+			continue
+		}
 		client.lastActivity = time.Now()
 
 		if client.transportMode == TransportUDP {
@@ -325,15 +361,22 @@ func (rf *RTPForwarder) ForwardAudioPacket(packet *rtp.Packet) {
 		return
 	}
 
-	// Serialize packet
-	data, err := packet.Marshal()
-	if err != nil {
-		core.Logger.Error().Err(err).Msg("Error marshaling audio RTP packet")
-		return
-	}
-
 	// Forward to all clients
 	for sessionID, client := range rf.clients {
+		if !client.playing || (client.transportMode == TransportTCP && !client.audioSetup) || (client.transportMode == TransportUDP && client.audioConn == nil) {
+			continue
+		}
+		if !client.audioBaseSet {
+			client.audioBase = packet.SequenceNumber - 1
+			client.audioBaseSet = true
+		}
+		audioPacket := *packet
+		audioPacket.SequenceNumber -= client.audioBase
+		data, err := audioPacket.Marshal()
+		if err != nil {
+			core.Logger.Error().Err(err).Msg("Error marshaling audio RTP packet")
+			continue
+		}
 		client.lastActivity = time.Now()
 
 		if client.transportMode == TransportUDP {
