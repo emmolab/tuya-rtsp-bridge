@@ -108,3 +108,9 @@ Plain-language summary: [docs/legal.md](docs/legal.md) · [docs/rechtliches.md](
 Desktop GUI, local HTTP API, QR login client, PTZ wrapper, watchdog,
 i18n, installer script, and documentation in this repository — unless a
 file says otherwise.
+
+The experimental mobile authorization flow includes code adapted from
+[Wheemer/tuya-rtsp-bridge](https://github.com/Wheemer/tuya-rtsp-bridge)
+at commit `5bec64a4ad0b4914aca747c7ff7df3550377538b`, under the MIT license.
+The included native gateway also carries Wheemer's MIT license. Both license
+notices are in `src/smartlife_native/`.

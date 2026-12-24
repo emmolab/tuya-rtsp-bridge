@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	pion "github.com/pion/webrtc/v4"
@@ -45,6 +46,7 @@ type WebRTCBridge struct {
 	connected bool
 	waiter    utils.Waiter
 	mutex     sync.RWMutex
+	lastVideo atomic.Int64
 
 	// Context for cancellation
 	ctx    context.Context
@@ -155,11 +157,21 @@ func (wb *WebRTCBridge) Start() error {
 		return fmt.Errorf("failed to create offer: %v", err)
 	}
 
-	if err = wb.waiter.Wait(); err != nil {
+	result := make(chan error, 1)
+	go func() { result <- wb.waiter.Wait() }()
+	select {
+	case err = <-result:
+	case <-time.After(45 * time.Second):
+		err = errors.New("timed out waiting for camera connection")
+		wb.waiter.Done(err)
+	}
+	if err != nil {
 		return fmt.Errorf("failed to establish connection: %v", err)
 	}
 
 	wb.connected = true
+	wb.lastVideo.Store(time.Now().UnixNano())
+	go wb.watchVideo()
 	core.Logger.Info().Msgf("WebRTC bridge started successfully for camera: %s", wb.camera.DeviceName)
 
 	return nil
@@ -169,7 +181,7 @@ func (wb *WebRTCBridge) Stop() {
 	wb.mutex.Lock()
 	defer wb.mutex.Unlock()
 
-	if !wb.connected {
+	if wb.ctx.Err() != nil {
 		return
 	}
 
@@ -484,9 +496,31 @@ func (wb *WebRTCBridge) handleVideoTrack(track *pion.TrackRemote) {
 				continue
 			}
 
+			wb.lastVideo.Store(time.Now().UnixNano())
 			wb.rtpForwarder.ForwardVideoPacket(packet)
 		}
 	}
+}
+
+// Some cameras stop sending without closing WebRTC after losing power.
+func (wb *WebRTCBridge) watchVideo() {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-wb.ctx.Done():
+			return
+		case <-ticker.C:
+			if wb.videoStalled(time.Now()) {
+				wb.handleError(errors.New("camera video stalled"))
+				return
+			}
+		}
+	}
+}
+
+func (wb *WebRTCBridge) videoStalled(now time.Time) bool {
+	return now.Sub(time.Unix(0, wb.lastVideo.Load())) > 60*time.Second
 }
 
 func (wb *WebRTCBridge) handleAudioTrack(track *pion.TrackRemote) {

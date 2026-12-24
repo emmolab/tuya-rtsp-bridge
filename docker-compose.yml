@@ -1,9 +1,7 @@
-# Linux / HA OS / homelab — host network so camera LAN-UDP and PTZ reach the box.
-# Windows / Docker Desktop: use docker-compose.ports.yml instead.
+# Use this on Docker Desktop (Windows/macOS) where network_mode: host does not work.
+# PTZ and some camera UDP paths are more reliable with the host-network file on Linux.
 #
-#   docker compose up -d --build
-#   open http://<this-host>:8787  → Create QR → confirm in Smart Life
-#   then  rtsp://<this-host>:8554/<CameraName>/hd
+#   docker compose -f docker-compose.ports.yml up -d --build
 
 services:
   tuya-rtsp-bridge:
@@ -11,7 +9,13 @@ services:
     image: tuya-rtsp-bridge:local
     container_name: tuya-rtsp-bridge
     restart: unless-stopped
-    network_mode: host
+    ports:
+      - "8787:8787"
+      - "8788:8788"
+      - "8554:8554"
+      - "${TUYA_WEBRTC_PORT:-8555}:${TUYA_WEBRTC_PORT:-8555}/tcp"
+      - "${TUYA_WEBRTC_PORT:-8555}:${TUYA_WEBRTC_PORT:-8555}/udp"
+      - "8556:8556"
     environment:
       TUYA_BRIDGE_ROOT: /app
       XDG_DATA_HOME: /data

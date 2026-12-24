@@ -18,7 +18,6 @@ from urllib.parse import parse_qs, urlparse
 
 import requests
 from media_gateway import API as MEDIA_API, MediaGateway
-from private_json import write_private
 from dependency_update import DependencyUpdate
 
 import qrcode
@@ -26,7 +25,7 @@ from PIL import Image
 
 from rtsp_manager import RtspManager
 from hd_proxy import MultiHdProxy
-from tuya_client import REGIONS, TuyaClient, TuyaLoginError, safe_poll_text, slug
+from tuya_client import REGIONS, TuyaClient, safe_poll_text, slug
 from local_ptz import LocalPtz
 import services
 
@@ -116,6 +115,8 @@ def public_state() -> dict:
         else None,
         "hasQr": bool(client.token) and phase == "waiting",
         "qrId": (client.token or "")[-12:],
+        "authorizationPending": client.smartlife.pending is not None,
+        "automaticAuthorization": client.smartlife.configured(),
         "pollCount": client.poll_count,
         "lastPoll": safe_poll_text(client.last_poll),
         "cameras": cameras,
@@ -230,38 +231,6 @@ def qr_png_bytes() -> bytes:
     return buf.getvalue()
 
 
-def start_qr_flow(region_id: str) -> None:
-    if region_id != client.region_id:
-        client.set_region(region_id)
-    client.generate_qr()
-    gen = client.generation
-    set_phase("waiting", "QR mit Smart Life / Tuya Smart scannen und bestätigen.")
-    threading.Thread(target=_poll_worker, args=(gen,), daemon=True).start()
-
-
-def _poll_worker(generation: int) -> None:
-    try:
-        deadline = time.monotonic() + 80
-        while True:
-            with auth_lock:
-                if client.generation != generation:
-                    return
-                if client.poll_once():
-                    client.save_session()
-                    finish_login()
-                    return
-                if time.monotonic() >= deadline:
-                    client.generate_qr()
-                    generation = client.generation
-                    deadline = time.monotonic() + 80
-                    set_phase("waiting", "QR renewed. Scan again.")
-            time.sleep(1)
-    except Exception as exc:
-        client.last_error = str(exc)
-        set_phase("error", str(exc))
-        traceback.print_exc()
-
-
 def finish_login():
     set_phase("logged_in", "Signed in. Finding cameras…")
     try:
@@ -277,8 +246,8 @@ def finish_login():
 def renew_sessions(stop):
     while not stop.is_set():
         with auth_lock:
-            if client.login and time.time() - client.authenticated_at >= 48 * 3600:
-                client._try_password_relogin()
+            if client.smartlife.configured() and client.smartlife.due():
+                client._try_session_relogin()
         stop.wait(900)
 
 
@@ -435,6 +404,42 @@ class Handler(SimpleHTTPRequestHandler):
         path = urlparse(self.path).path
         try:
             body = self._read_json()
+            if path in ("/api/qr/start", "/api/qr/finish"):
+                origin = self.headers.get("Origin")
+                if origin and urlparse(origin).netloc != self.headers.get("Host"):
+                    self._json(403, {"error": "Origin does not match this server."})
+                    return
+                try:
+                    if path == "/api/qr/start":
+                        region = str(body.get("region") or "")
+                        profile = str(body.get("profile") or "smart_life")
+                        if region not in REGIONS or profile not in ("smart_life", "tuya_smart"):
+                            raise ValueError("Select a valid server and app.")
+                        if client.login and client.host != REGIONS[region]["host"]:
+                            raise ValueError("Select the server used by your existing camera session.")
+                        if not client.login:
+                            client.set_region(region)
+                        else:
+                            region = client.region_id
+                        client.token = client.smartlife.begin_setup(region, profile)
+                        set_phase("waiting", "Scan and confirm in your phone app, then select I approved.")
+                        self._json(200, public_state())
+                    else:
+                        home = body.get("homeId")
+                        result = client.smartlife.finish_setup((client.login or {}).get("uid"),
+                                                               int(home) if home is not None else None)
+                        if result.get("homes"):
+                            self._json(200, result)
+                            return
+                        with client._renew_lock:
+                            client.smartlife.authorize_web(client)
+                        finish_login()
+                        self._json(200, public_state())
+                except ValueError as exc:
+                    self._json(400, {"error": str(exc)})
+                except Exception:
+                    self._json(502, {"error": "Mobile authorization failed. Scan and confirm in the selected app, then try again."})
+                return
             if path == "/api/ptz/move":
                 device_id = body.get("deviceId")
                 direction = body.get("direction")
@@ -459,41 +464,6 @@ class Handler(SimpleHTTPRequestHandler):
                     self._json(409, {"error": str(exc)})
                     return
                 self._json(202, dependency_update.status())
-                return
-
-            if path == "/api/login/password":
-                region = body.get("region") or "eu"
-                email = str(body.get("email") or "").strip()
-                password = body.get("password")
-                country = str(body.get("countryCode") or ("61" if region == "au" else "49")).lstrip("+")
-                if region not in REGIONS or not email or not isinstance(password, str) or not password or not country.isdigit():
-                    self._json(400, {"error": "A region, account email, password and country calling code are required."})
-                    return
-                if client.login:
-                    self._json(409, {"error": "Sign out before changing accounts."})
-                    return
-                candidate = TuyaClient(DATA)
-                candidate.set_region(region)
-                try:
-                    candidate.password_login(email, password, country)
-                except TuyaLoginError as exc:
-                    self._json(401, {"error": str(exc)})
-                    return
-                except requests.RequestException:
-                    self._json(502, {"error": "Could not reach Tuya's login service. Check the network and try again."})
-                    return
-                except (RuntimeError, ValueError, KeyError):
-                    self._json(502, {"error": "Tuya returned an unexpected login response. Try QR sign-in."})
-                    return
-                candidate.generation = client.generation + 1
-                write_private(DATA / "bridge_auth.json", {"email": email, "password": password,
-                              "regionId": region, "countryCode": country})
-                client = candidate
-                local_ptz = LocalPtz(DATA, client)
-                local_ptz.cloud.region_id = region
-                local_ptz.cloud.set_credentials(email, password, country)
-                finish_login()
-                self._json(200, public_state())
                 return
 
             if path == "/api/cloud/auth":
@@ -530,11 +500,6 @@ class Handler(SimpleHTTPRequestHandler):
                     self._json(500, {"error": f"Cloud-Auth: {exc}"})
                 return
 
-            if path == "/api/qr/start":
-                region = body.get("region") or "we"
-                start_qr_flow(region)
-                self._json(200, public_state())
-                return
             if path == "/api/logout":
                 services.set_watchdog(False)
                 services.set_archive(False)

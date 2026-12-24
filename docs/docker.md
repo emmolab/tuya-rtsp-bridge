@@ -3,6 +3,10 @@
 Headless: web UI `:8787` + RTSP `:8554`. No desktop GUI, no VLC inside the image.
 
 Session files stay in `./data` and `./config` next to the compose file — never in the image.
+On startup the container prepares the bridge directories in these mounts and
+then runs the application as the unprivileged `bridge` user. Existing session
+files are retained. If running the container with a custom user, ensure that
+user can write to both directories.
 
 ## Linux / Home Assistant host (recommended)
 

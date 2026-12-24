@@ -7,10 +7,10 @@ Works with cameras that show up in **Tuya Smart**, **Smart Life**, or **iSmartLi
 1. Windows: `TuyaRtspBridge-Setup.exe` from Releases (Python/VLC/ffmpeg included). Linux: `./launch.sh` or the Arch package. Docker / HA OS: [docker.md](docker.md).
 2. Start **Tuya RTSP Bridge** (or open `http://<host>:8787` for headless).
 3. Choose the region that matches the phone app.
-4. Create QR → scan → **confirm** in the phone. The QR is a fixed **320×320** square so phones can read it.
+4. Select your phone app, create the QR, scan and **confirm** on the phone, then select **I approved** in the bridge. Choose your home if prompted.
 5. Copy the HD URL into your NVR.
 
-Sessions survive reboots (`%APPDATA%\TuyaRtspBridge` / `~/.local/share/tuya-rtsp-bridge/`). Only scan again if Tuya kicks the session — with a saved email/password the bridge can refresh the protect session automatically.
+Sessions survive reboots (`%APPDATA%\TuyaRtspBridge` / `~/.local/share/tuya-rtsp-bridge/`). The bridge attempts to renew the mobile and camera sessions automatically; a new scan may be required if Tuya expires or revokes the authorization.
 
 ## Moving house / new Wi‑Fi
 

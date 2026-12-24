@@ -174,9 +174,6 @@
     button.pri:hover { color: #fff; }
     button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid #92cdbb; outline-offset: 2px; }
     select, input:not([type=checkbox]) { width: 100%; border: 1px solid var(--line); border-radius: 8px; background: #f9fbfa; color: var(--ink); min-height: 44px; padding: 0 12px; }
-    #passwordLogin { display: grid; gap: 6px; }
-    #passwordLogin label:not(:first-child) { margin-top: 7px; }
-    #passwordLogin button { margin-top: 8px; }
     label.k, .ops h2 { font-size: 11px; font-weight: 700; letter-spacing: .09em; color: var(--dim); }
     .qr-wrap { max-width: 190px; width: 100%; align-self: center; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
     .qr-wrap .ph { color: var(--dim); font-size: 13px; }
@@ -235,22 +232,19 @@
           <label class="k" for="region">Server</label>
           <select id="region"></select>
         </div>
-        <form id="passwordLogin">
-          <label class="k" for="email">Email</label>
-          <input id="email" type="email" autocomplete="username" required>
-          <label class="k" for="password">Password</label>
-          <input id="password" type="password" autocomplete="current-password" required>
-          <label class="k" for="countryCode">Country calling code</label>
-          <input id="countryCode" value="49" inputmode="numeric" required>
-          <button class="pri" type="submit">Sign in</button>
-        </form>
+        <div>
+          <label class="k" for="nativeProfile">Phone app</label>
+          <select id="nativeProfile"><option value="smart_life">Smart Life</option><option value="tuya_smart">Tuya Smart</option></select>
+        </div>
         <div class="qr-wrap" id="qrBox"><div class="ph">No QR</div></div>
         <p class="hint" id="hint">Smart Life: <strong>scan</strong>, then confirm.</p>
         <p class="hint" id="loginStatus" role="status" aria-live="polite"></p>
         <div class="actions">
           <button class="pri" id="btnQr">Create QR</button>
+          <button id="nativeFinish" hidden>I approved</button>
           <button class="ghost" id="btnOut">Sign out</button>
         </div>
+        <select id="nativeHome" hidden aria-label="Select home"></select>
         <div class="user" id="userBox" hidden>
           <div class="n" id="userName"></div>
           <div class="e" id="userMail"></div>
@@ -282,9 +276,11 @@
         <label class="sw"><input type="checkbox" id="fWd"><div><div class="t">Watchdog</div><div class="d">restarts dead streams</div></div></label>
         <label class="sw"><input type="checkbox" id="fHls"><div><div class="t">HLS / VLC</div><div class="d">expensive x264 transcode</div></div></label>
         <label class="sw"><input type="checkbox" id="fArch"><div><div class="t">Bridge archive</div><div class="d">else Agent / Frigate</div></div></label>
-        <h2>Dependencies</h2>
-        <p class="hint" id="dependencyStatus"></p>
-        <div class="stack"><button id="btnUpdateDependencies">Update Python dependencies</button></div>
+        <div id="dependenciesSection" hidden>
+          <h2>Dependencies</h2>
+          <p class="hint" id="dependencyStatus"></p>
+          <div class="stack"><button id="btnUpdateDependencies">Update Python dependencies</button></div>
+        </div>
         <h2>ONVIF</h2>
         <p class="hint" id="onvifUrl"></p>
         <h2>Restart</h2>
@@ -327,10 +323,9 @@
     function render(s) {
       $("onvifUrl").textContent = s.onvifUrl || "";
       const dependencies = s.dependencies || {};
-      $("btnUpdateDependencies").disabled = !dependencies.available || dependencies.status === "running";
-      $("dependencyStatus").textContent = dependencies.message || (dependencies.available
-        ? "Update packages in the app’s virtual environment."
-        : "For Docker or Home Assistant, rebuild or update the app image. For packaged installs, use the installer.");
+      $("dependenciesSection").hidden = !dependencies.available;
+      $("btnUpdateDependencies").disabled = dependencies.status === "running";
+      $("dependencyStatus").textContent = dependencies.message || "";
       const sel = $("region");
       if (!sel.dataset.ready) {
         sel.innerHTML = "";
@@ -357,6 +352,8 @@
         : "Smart Life: <strong>scan</strong>, then confirm.";
 
       const box = $("qrBox");
+      $("nativeFinish").hidden = !s.authorizationPending;
+      if (!s.authorizationPending) $("nativeHome").hidden = true;
       if (s.hasQr) {
         if (s.qrId !== lastQrId) {
           box.innerHTML = `<img alt="Login-QR" src="/api/qr.png?id=${encodeURIComponent(s.qrId)}">`;
@@ -463,21 +460,6 @@
     ["fRtsp","fWd","fHls","fArch"].forEach(id => {
       $(id).onchange = () => setFlags();
     });
-    $("region").onchange = () => {
-      if ($("region").value === "au") $("countryCode").value = "61";
-    };
-    $("passwordLogin").onsubmit = async (event) => {
-      event.preventDefault();
-      $("loginStatus").textContent = "Signing in…";
-      try {
-        const state = await api("/api/login/password", {region: $("region").value,
-          email: $("email").value, password: $("password").value,
-          countryCode: $("countryCode").value});
-        $("password").value = "";
-        $("loginStatus").textContent = "Signed in.";
-        render(state);
-      } catch (e) { $("loginStatus").textContent = e.message; }
-    };
     async function openCamera(device) {
       if (closeCamera) closeCamera();
       const container = document.createElement("div");
@@ -587,11 +569,29 @@
       catch (e) { $("dependencyStatus").textContent = e.message; }
     };
     $("btnQr").onclick = async () => {
-      lastQrId = "";
+      const button = $("btnQr"); button.disabled = true;
       try {
-        render(await api("/api/qr/start", { region: $("region").value }));
+        lastQrId = "";
+        $("nativeHome").hidden = true;
         $("loginStatus").textContent = "";
+        render(await api("/api/qr/start", {region: $("region").value, profile: $("nativeProfile").value}));
       } catch (e) { $("loginStatus").textContent = e.message; }
+      finally { button.disabled = false; }
+    };
+    $("nativeFinish").onclick = async () => {
+      const button = $("nativeFinish"); button.disabled = true;
+      try {
+        const result = await api("/api/qr/finish", $("nativeHome").hidden ? {} : {homeId: Number($("nativeHome").value)});
+        if (result.homes) {
+          $("nativeHome").replaceChildren(...result.homes.map(h => new Option(h.name, h.id)));
+          $("nativeHome").hidden = false;
+          $("loginStatus").textContent = "Select the home containing your camera, then select I approved again.";
+        } else {
+          $("loginStatus").textContent = "Signed in. Automatic renewal is enabled.";
+          render(result);
+        }
+      } catch (e) { $("loginStatus").textContent = e.message; }
+      finally { button.disabled = false; }
     };
     $("btnOut").onclick = async () => {
       const button = $("btnOut");
@@ -600,7 +600,6 @@
       try {
         const state = await api("/api/logout", {});
         lastQrId = "";
-        $("password").value = "";
         $("loginStatus").textContent = "Signed out.";
         render(state);
       } catch (e) {

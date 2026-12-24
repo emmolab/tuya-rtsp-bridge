@@ -5,6 +5,7 @@ import json
 import random
 import re
 import time
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -12,6 +13,7 @@ from typing import Any, Optional
 import requests
 
 from private_json import write_private
+from smartlife_session import SmartLifeAuthorization
 
 REGIONS = {
     "eu": {
@@ -19,7 +21,6 @@ REGIONS = {
         "host": "protect-eu.ismartlife.me",
         "label": "Western Europe (EU)",
     },
-    "au": {"key": "eu-central", "host": "protect-eu.ismartlife.me", "label": "Australia (+61)"},
     "sg": {
         "key": "singapore",
         "host": "protect-sg.ismartlife.me",
@@ -160,24 +161,6 @@ def safe_poll_text(raw: Any) -> str:
     return text[:400]
 
 
-class TuyaLoginError(RuntimeError):
-    """A login response rejected by Tuya."""
-
-    def __init__(self, body: dict):
-        code = str(body.get("errorCode") or "")
-        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", code):
-            code = "unknown"
-        if code == "USER_PASSWD_WRONG":
-            message = (
-                "Tuya rejected the password login (USER_PASSWD_WRONG). "
-                "The cause cannot be determined from this response. "
-                "Use QR sign-in to connect while investigating."
-            )
-        else:
-            message = f"Tuya rejected the login (code: {code}). Try QR sign-in."
-        super().__init__(message)
-
-
 class TuyaClient:
     def __init__(self, data_dir: Path):
         self.data_dir = data_dir
@@ -195,6 +178,9 @@ class TuyaClient:
         self.poll_count = 0
         self.generation = 0
         self.authenticated_at = 0.0
+        self._renew_lock = threading.RLock()
+        self._login_generation = 0
+        self.smartlife = SmartLifeAuthorization(data_dir)
 
     def set_region(self, region_id: str) -> None:
         if region_id not in REGIONS:
@@ -227,9 +213,9 @@ class TuyaClient:
             resp = self.session.post(self._url(path), data=data,
                                      headers=self._headers(referer), timeout=30)
             expired = resp.status_code in (401, 403) or (
-                resp.status_code == 200 and "USER_SESSION_INVALID" in resp.text
+                resp.status_code == 200 and any(code in resp.text for code in ("USER_SESSION_INVALID", "USER_SESSION_LOSS"))
             )
-            if expired and attempt == 0 and self.login and self._try_password_relogin():
+            if expired and attempt == 0 and self.login and self._try_session_relogin():
                 continue
             resp.raise_for_status()
             body = resp.json()
@@ -240,108 +226,25 @@ class TuyaClient:
     def _cloud_auth_path(self) -> Path:
         return self.data_dir / "cloud_auth.json"
 
-    def _load_cloud_password(self) -> tuple[Optional[str], Optional[str], str]:
-        p = self.data_dir / "bridge_auth.json"
-        if not p.exists():
-            p = self._cloud_auth_path()
-        if not p.exists():
-            return None, None, "49"
-        try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-        except Exception:
-            return None, None, "49"
-        if not isinstance(data, dict):
-            return None, None, "49"
-        email = (data.get("email") or "").strip() or None
-        password = data.get("password") or None
-        country = str(data.get("countryCode") or "49")
-        if data.get("regionId", self.region_id) != self.region_id:
-            return None, None, country
-        if self.login:
-            account = self.login.get("email") or self.login.get("username")
-            if account and str(account).casefold() != (email or "").casefold():
-                return None, None, country
-        return email, password, country
+    def _try_session_relogin(self) -> bool:
+        with self._renew_lock:
+            return self._try_relogin_locked()
 
-    def password_login(
-        self, email: str, password: str, country_code: str = "49"
-    ) -> dict:
-        """Protect email/password login → cookies + loginResult (no QR)."""
-        import hashlib
-
-        from cryptography.hazmat.backends import default_backend
-        from cryptography.hazmat.primitives import serialization
-        from cryptography.hazmat.primitives.asymmetric import padding
-
-        email = (email or "").strip()
-        if not email or not password:
-            raise RuntimeError("Email und Passwort nötig")
-        origin = f"https://{self.host}"
-        headers = self._headers("/login")
-        # fresh jar for login
-        session = requests.Session()
-        session.get(origin + "/login", timeout=20)
-        tok = session.post(
-            origin + "/api/login/token",
-            json={"countryCode": str(country_code), "username": email, "isUid": False},
-            headers=headers,
-            timeout=20,
-        ).json()
-        if not tok.get("success"):
-            raise TuyaLoginError(tok)
-        tres = tok["result"]
-        pb = tres.get("pbKey") or ""
-        token = tres.get("token")
-        pem = pb if "BEGIN" in pb else f"-----BEGIN PUBLIC KEY-----\n{pb}\n-----END PUBLIC KEY-----"
-        pub = serialization.load_pem_public_key(pem.encode(), backend=default_backend())
-        enc = pub.encrypt(
-            hashlib.md5(password.encode()).hexdigest().encode(), padding.PKCS1v15()
-        ).hex()
-        body = session.post(
-            origin + "/api/private/email/login",
-            json={
-                "countryCode": str(country_code),
-                "email": email,
-                "passwd": enc,
-                "token": token,
-                "ifencrypt": 1,
-                "options": '{"group":1}',
-            },
-            headers=headers,
-            timeout=20,
-        ).json()
-        if not body.get("success"):
-            raise TuyaLoginError(body)
-        login = body.get("result")
-        if not isinstance(login, dict) or not login.get("sid"):
-            raise RuntimeError("Passwort-Login ohne SID")
-        self.session = session
-        self.authenticated_at = time.time()
-        self.login = login
-        self.token = None
-        self.save_session()
-        return login
-
-    def _try_password_relogin(self) -> bool:
-        email, password, country = self._load_cloud_password()
-        if not email or not password:
-            # try session email + stored password only
-            return False
-        try:
-            self.password_login(email, password, country)
-            return True
-        except Exception as exc:
-            self.last_error = f"relogin: {exc}"
-            return False
+    def _try_relogin_locked(self) -> bool:
+        if self.smartlife.configured():
+            try:
+                self.smartlife.authorize_web(self)
+                self.authenticated_at = time.time()
+                return True
+            except Exception:
+                self.last_error = "Automatic mobile authorization failed. Try again or scan a new QR code."
+                return False
+        return False
 
     def ensure_session(self) -> None:
-        """Validate protect session; password-relogin from cloud_auth if needed."""
-        if not self.login and not self.load_latest_session():
-            email, password, country = self._load_cloud_password()
-            if email and password:
-                self.password_login(email, password, country)
-            else:
-                raise RuntimeError("Nicht eingeloggt")
+        """Validate the saved session, restoring mobile authorization if needed."""
+        if not self.login and not self.load_latest_session() and not self._try_session_relogin():
+            raise RuntimeError("Not signed in")
         self._post("/api/customized/web/app/info", payload=None, referer="/playback")
 
     def generate_qr(self) -> str:
@@ -657,6 +560,11 @@ class TuyaClient:
         return cameras
 
     def logout(self) -> None:
+        with self._renew_lock:
+            self._logout_locked()
+
+    def _logout_locked(self) -> None:
+        self.smartlife.clear()
         self.generation += 1
         (self.data_dir / "bridge_auth.json").unlink(missing_ok=True)
         self._cloud_auth_path().unlink(missing_ok=True)

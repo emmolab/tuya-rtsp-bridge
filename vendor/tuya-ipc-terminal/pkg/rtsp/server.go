@@ -57,6 +57,7 @@ type CameraStream struct {
 	clients      map[string]*RTSPClient
 	mutex        sync.RWMutex
 	connecting   bool
+	starting     bool
 	active       bool
 	lastActivity time.Time
 
@@ -322,9 +323,14 @@ func (s *RTSPServer) getOrCreateStream(camera *storage.CameraInfo, streamResolut
 	// Check if stream already exists
 	streamId := fmt.Sprintf("%s-%s", camera.DeviceID, streamResolution)
 	if stream, exists := s.streams[streamId]; exists {
-		if stream.active || stream.connecting {
+		stream.mutex.Lock()
+		reusable := stream.active || stream.connecting
+		if reusable {
 			core.Logger.Trace().Msgf("Reusing existing stream for camera: %s", camera.DeviceName)
 			stream.lastActivity = time.Now()
+		}
+		stream.mutex.Unlock()
+		if reusable {
 			return stream, nil
 		}
 	}
@@ -334,18 +340,9 @@ func (s *RTSPServer) getOrCreateStream(camera *storage.CameraInfo, streamResolut
 	stream.connecting = true
 
 	stream.webrtcBridge.OnError = func(err error) {
-		if stream.active || stream.connecting {
-			core.Logger.Error().Err(err).Msgf("WebRTC error for camera %s", camera.DeviceName)
-
-			// Only stop if no clients are connected
-			stream.mutex.Lock()
-			clientCount := len(stream.clients)
-			stream.mutex.Unlock()
-
-			if clientCount == 0 {
-				stream.stopStreamInternal()
-			}
-		}
+		// Callbacks can arrive while Start or Stop holds bridge locks. Recover
+		// asynchronously so closing the peer cannot deadlock its callbacks.
+		go stream.failStream(err)
 	}
 
 	s.streams[streamId] = stream
@@ -354,11 +351,11 @@ func (s *RTSPServer) getOrCreateStream(camera *storage.CameraInfo, streamResolut
 	return stream, nil
 }
 
-func (s *RTSPServer) removeStream(streamId string) {
+func (s *RTSPServer) removeStream(streamId string, expected *CameraStream) {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 
-	if _, exists := s.streams[streamId]; exists {
+	if s.streams[streamId] == expected {
 		delete(s.streams, streamId)
 		core.Logger.Trace().Msgf("Removed stream %s from server map", streamId)
 	}
@@ -435,7 +432,10 @@ func (s *RTSPServer) cleanupInactiveStreams() {
 	now := time.Now()
 	for deviceID, stream := range s.streams {
 		// Remove streams inactive for more than 5 minutes
-		if now.Sub(stream.lastActivity) > 5*time.Minute && len(stream.clients) == 0 {
+		stream.mutex.RLock()
+		inactive := now.Sub(stream.lastActivity) > 5*time.Minute && len(stream.clients) == 0
+		stream.mutex.RUnlock()
+		if inactive {
 			core.Logger.Trace().Msgf("Cleaning up inactive stream for camera: %s", stream.camera.DeviceName)
 			stream.Stop()
 			delete(s.streams, deviceID)
@@ -507,7 +507,13 @@ func (cs *CameraStream) SetShutdownDelay(delay time.Duration) {
 
 func (cs *CameraStream) Stop() {
 	// Clear all clients first
+	cs.mutex.RLock()
+	clients := make([]string, 0, len(cs.clients))
 	for sessionID := range cs.clients {
+		clients = append(clients, sessionID)
+	}
+	cs.mutex.RUnlock()
+	for _, sessionID := range clients {
 		cs.RemoveClient(sessionID)
 	}
 
@@ -517,10 +523,11 @@ func (cs *CameraStream) Stop() {
 
 func (cs *CameraStream) startStream() {
 	cs.mutex.Lock()
-	if cs.active {
+	if cs.active || cs.starting {
 		cs.mutex.Unlock()
 		return
 	}
+	cs.starting = true
 	cs.connecting = true
 	bridge := cs.webrtcBridge
 	name := cs.camera.DeviceName
@@ -531,15 +538,57 @@ func (cs *CameraStream) startStream() {
 	if err := bridge.Start(); err != nil {
 		core.Logger.Error().Err(err).Msg("Failed to start WebRTC bridge")
 		cs.mutex.Lock()
-		cs.stopStreamInternal()
+		cs.starting = false
 		cs.mutex.Unlock()
+		cs.failStream(err)
 		return
 	}
 
 	cs.mutex.Lock()
+	cs.starting = false
+	if !cs.connecting {
+		cs.mutex.Unlock()
+		bridge.Stop()
+		return
+	}
 	cs.connecting = false
 	cs.active = true
 	cs.mutex.Unlock()
+}
+
+// Close viewers on a failed camera connection so RTSP clients can reconnect
+// and obtain a new WebRTC bridge when the camera comes back online.
+func (cs *CameraStream) failStream(err error) {
+	cs.mutex.Lock()
+	if !cs.active && !cs.connecting {
+		cs.mutex.Unlock()
+		return
+	}
+	core.Logger.Warn().Err(err).Msgf("Camera stream failed; disconnecting clients for retry: %s", cs.camera.DeviceName)
+	clients := make([]net.Conn, 0, len(cs.clients))
+	for _, client := range cs.clients {
+		clients = append(clients, client.conn)
+	}
+	// Mark it inactive before releasing the lock so new connections do not
+	// attach to this failed stream.
+	cs.active = false
+	cs.connecting = false
+	if cs.shutdownTimer != nil {
+		cs.shutdownTimer.Stop()
+		cs.shutdownTimer = nil
+	}
+	cs.mutex.Unlock()
+	if cs.server != nil {
+		cs.server.removeStream(cs.streamId, cs)
+	}
+	for _, conn := range clients {
+		if conn != nil {
+			_ = conn.Close()
+		}
+	}
+	if cs.webrtcBridge != nil {
+		cs.webrtcBridge.Stop()
+	}
 }
 
 func (cs *CameraStream) stopStream() {
@@ -577,7 +626,7 @@ func (cs *CameraStream) stopStreamInternal() {
 	// Remove from server map in a separate goroutine to avoid potential deadlock
 	go func() {
 		if cs.server != nil {
-			cs.server.removeStream(cs.streamId)
+			cs.server.removeStream(cs.streamId, cs)
 		}
 	}()
 }

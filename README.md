@@ -115,11 +115,11 @@ Logins: `%APPDATA%\TuyaRtspBridge\` (Windows) or `~/.local/share/tuya-rtsp-bridg
 
 1. Start **Tuya RTSP Bridge**
 2. Pick the same region as in the phone app (Germany “Western Europe” → **EU**)
-3. Click **Create QR** (fixed 320×320 square — scannable on phones)
+3. Select your phone app and click **Create QR** (fixed 320×320 square — scannable on phones)
 4. In Smart Life / Tuya Smart: scan, then **confirm**
 5. Cameras appear with copy-paste HD URLs
 
-If the QR “does nothing”, wait — the app polls until you confirm. Wrong region = empty camera list; try the other EU/US cluster. If Windows shows a connection error once, wait a second and retry — the UI starts the local API automatically.
+After confirming on your phone, select **I approved** in the bridge and choose a home if prompted. Wrong region = empty camera list; try the other EU/US cluster. If Windows shows a connection error once, wait a second and retry — the UI starts the local API automatically.
 
 ### 3. Watch
 
@@ -201,11 +201,13 @@ Tuya, Smart Life, and iSmartLife are trademarks of their owners. This project is
 Names, local data, bundled licenses: [docs/legal.md](docs/legal.md).
 
 
-### Password login, ONVIF and WebRTC
+### Sign-in, ONVIF and WebRTC
 
-Select your server region and enter the Smart Life account email, password and country calling code in the web UI. The Australia option uses the Central Europe server and calling code 61. Tuya also operates a Singapore server, which can be selected separately when the account is hosted there. Password login stores credentials in the bridge data directory for automatic session renewal when Tuya accepts the login. Tuya documents QR sign-in for the web camera service, and password login may be rejected for some accounts. Sign out removes the saved credentials. The bridge UI listens on the local network and uses HTTP, so protect access to that network.
+Select your server region and phone app, create a QR code, and scan and confirm it in Smart Life or Tuya Smart. Select **I approved** in the bridge and choose a home if prompted. The bridge saves the authorized mobile session and attempts to renew the camera session automatically; Tuya may still require a new scan if the authorization expires or is revoked. Sign out removes the saved session. The bridge UI listens on the local network and uses HTTP, so protect access to that network.
 
 The camera card provides a WebRTC viewer and microphone control. Browser microphone access requires HTTPS or localhost, and talkback depends on the camera and its negotiated audio codec. ONVIF clients can use the device service URL shown in the UI. ONVIF profiles are available through the gateway on RTSP port 8556. WebRTC uses TCP and UDP port 8555. Docker Desktop installations may need `TUYA_WEBRTC_HOST` set to the host's reachable address.
+
+When a camera disconnects or stops sending video, the bridge closes the affected RTSP connections so viewers that reconnect automatically can establish a fresh camera session. A silent video stall can take about a minute to detect; viewers that do not reconnect automatically need to be reopened.
 
 Docker builds include go2rtc 1.10.0. For other installations, put go2rtc on PATH or in the application bin directory. ONVIF discovery via WS-Discovery is not provided by this gateway, so enter the service URL manually.
 
@@ -214,7 +216,7 @@ Docker builds include go2rtc 1.10.0. For other installations, put go2rtc on PATH
 
 In a source checkout started with `launch.sh` or `launch.bat`, open the admin page and choose **Update Python dependencies**. The updater upgrades packages listed in `requirements.txt` inside the app's `.venv`. Its status appears on the page. Restart the app after a successful update.
 
-For Docker, rebuild and restart the image with `docker compose up -d --build`. For Docker Desktop, include `-f docker-compose.ports.yml` in that command. Home Assistant add-on installations update through the add-on. Packaged installations use a new installer release. These methods also update bundled components when the corresponding image or release changes.
+For Docker, run `docker compose build --no-cache` and then `docker compose up -d` to reinstall dependencies and recreate the container. For Docker Desktop, include `-f docker-compose.ports.yml` in both commands. Home Assistant add-on installations update through the add-on. Packaged installations use a new installer release. These methods also update bundled components when the corresponding image or release changes.
 
 
 ### Microphone access and HTTPS

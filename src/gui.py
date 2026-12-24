@@ -22,6 +22,7 @@ if os.name == "nt":
         pass
 
 import tkinter as tk
+from tkinter import simpledialog
 from PIL import Image, ImageTk
 
 from preview import LivePipePreview, VlcPreview
@@ -187,6 +188,11 @@ class BridgeGui(tk.Tk):
         self.region_box = tk.OptionMenu(left, self.region, "")
         self.region_box.config(bg="#0e140e", fg=INK, highlightthickness=0, width=32)
         self.region_box.pack(fill="x", padx=18)
+        tk.Label(left, text="Phone app", fg=DIM, bg=PANEL).pack(anchor="w", padx=18, pady=(8, 0))
+        self.app_profile = tk.StringVar(value="Smart Life")
+        app_box = tk.OptionMenu(left, self.app_profile, "Smart Life", "Tuya Smart")
+        app_box.config(bg="#0e140e", fg=INK, highlightthickness=0)
+        app_box.pack(fill="x", padx=18)
         # QR: fixed-size Canvas (not Label width/height — those flip to char-cells
         # without an image and crush the code to an unscannable slit on Windows).
         self._qr_px = QR_PX
@@ -224,6 +230,9 @@ class BridgeGui(tk.Tk):
         self.btn_qr = tk.Button(btns, text=t("btn_qr"), command=self.do_qr, bg=AMBER, fg="#1a1404",
                   relief="flat", padx=12, pady=8)
         self.btn_qr.pack(side="left")
+        self.btn_approved = tk.Button(btns, text="I approved", command=self.do_approve,
+                                      bg=PANEL, fg=INK, relief="flat", padx=8, pady=8)
+        self.btn_approved.pack(side="left")
         self.btn_logout = tk.Button(btns, text=t("btn_logout"), command=self.do_logout, bg=PANEL, fg=INK,
                   relief="flat", padx=12, pady=8)
         self.btn_logout.pack(side="left", padx=8)
@@ -347,6 +356,7 @@ class BridgeGui(tk.Tk):
         lab, ok = phase.get(s.get("phase"), (s.get("phase") or "?", None))
         self._chip("phase", lab, ok)
         self.hint.config(text=s.get("message") or t("hint"), justify="right" if is_rtl() else "left")
+        self.btn_approved.config(state="normal" if s.get("authorizationPending") else "disabled")
         user = s.get("user")
         self.user.config(text=(f"{user.get('nickname') or t('account')}\n{user.get('email') or user.get('uid') or ''}" if user else ""))
 
@@ -681,7 +691,34 @@ class BridgeGui(tk.Tk):
 
     def do_qr(self) -> None:
         rid = self.region.get() or "eu"
-        self._thread(lambda: self.after(0, lambda: self._paint(api("/api/qr/start", {"region": rid}))))
+        profile = "tuya_smart" if self.app_profile.get() == "Tuya Smart" else "smart_life"
+        def go():
+            try:
+                state = api("/api/qr/start", {"region": rid, "profile": profile})
+                self.after(0, lambda: self._paint(state))
+            except Exception as exc:
+                message = str(exc)
+                self.after(0, lambda: self.status.config(text=message))
+        self._thread(go)
+
+    def do_approve(self, home_id=None) -> None:
+        def go():
+            try:
+                result = api("/api/qr/finish", {} if home_id is None else {"homeId": home_id})
+                if result.get("homes"):
+                    self.after(0, lambda: self._choose_home(result["homes"]))
+                else:
+                    self.after(0, lambda: self._paint(result))
+            except Exception as exc:
+                message = str(exc)
+                self.after(0, lambda: self.status.config(text=message))
+        self._thread(go)
+
+    def _choose_home(self, homes) -> None:
+        options = "\n".join(f"{i + 1}. {home['name']}" for i, home in enumerate(homes))
+        choice = simpledialog.askinteger("Select home", options, minvalue=1, maxvalue=len(homes), parent=self)
+        if choice is not None:
+            self.do_approve(homes[choice - 1]["id"])
 
     def do_logout(self) -> None:
         self._thread(lambda: self.after(0, lambda: self._paint(api("/api/logout", {}))))
