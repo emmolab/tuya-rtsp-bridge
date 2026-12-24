@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -12,7 +13,12 @@ import time
 import traceback
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
+
+import requests
+from media_gateway import API as MEDIA_API, MediaGateway
+from private_json import write_private
+from dependency_update import DependencyUpdate
 
 import qrcode
 from PIL import Image
@@ -38,6 +44,9 @@ rtsp = RtspManager(ROOT)
 hd_proxy = MultiHdProxy()
 sd_proxy = MultiHdProxy(copy=True)
 local_ptz = LocalPtz(DATA, client)
+gateway = MediaGateway()
+dependency_update = DependencyUpdate()
+auth_lock = threading.RLock()
 state_lock = threading.Lock()
 ui_state = {
     "phase": "idle",
@@ -105,6 +114,8 @@ def public_state() -> dict:
         "rtsp": rtsp.status(),
         "hdProxy": hd_proxy.status(),
         "sdProxy": sd_proxy.status(),
+        "dependencies": dependency_update.status(),
+        "onvifUrl": f"http://{ip}:{PORT}/onvif/device_service",
         "lanIp": ip,
         "uiPort": PORT,
         "lang": __import__("i18n").current_lang(),
@@ -116,6 +127,8 @@ def public_state() -> dict:
 
 def apply_service_flags(body: dict) -> dict:
     flags = services.save_flags(body)
+    if not flags["rtsp"]:
+        gateway.stop()
     if flags["rtsp"]:
         if not rtsp.running():
             rtsp.start()
@@ -142,6 +155,7 @@ def restart_rtsp_engine() -> None:
 
 
 def restart_ui_later() -> None:
+    gateway.stop()
     from procutil import creationflags, python_exe
 
     server = Path(__file__).resolve()
@@ -216,35 +230,45 @@ def start_qr_flow(region_id: str) -> None:
 
 def _poll_worker(generation: int) -> None:
     try:
-        while client.generation == generation:
-            got = client.wait_login(timeout_s=80, interval_s=1.0, generation=generation)
-            if client.generation != generation:
-                return
-            if got:
-                client.save_session()
-                set_phase("logged_in", "Login ok. Suche Kameras …")
-                try:
-                    cams = client.discover_cameras()
-                except Exception as exc:
-                    cams = []
-                    client.last_error = str(exc)
-                note = (getattr(client, "discovery", None) or {}).get("note")
-                set_phase("logged_in", note or f"{len(cams)} Kamera(s) gefunden.")
-                try:
-                    rtsp.start()
-                    apply_service_flags(services.load_flags())
-                    set_phase("logged_in", f"{len(cams)} Kamera(s) · RTSP :{rtsp.port}")
-                    local_ptz.warmup([c.get("deviceId") for c in cams if c.get("deviceId")])
-                except Exception as exc:
-                    set_phase("logged_in", f"{len(cams)} Kamera(s). RTSP: {exc}")
-                return
-            client.generate_qr()
-            generation = client.generation
-            set_phase("waiting", "QR erneuert — bitte erneut scannen.")
+        deadline = time.monotonic() + 80
+        while True:
+            with auth_lock:
+                if client.generation != generation:
+                    return
+                if client.poll_once():
+                    client.save_session()
+                    finish_login()
+                    return
+                if time.monotonic() >= deadline:
+                    client.generate_qr()
+                    generation = client.generation
+                    deadline = time.monotonic() + 80
+                    set_phase("waiting", "QR renewed. Scan again.")
+            time.sleep(1)
     except Exception as exc:
         client.last_error = str(exc)
         set_phase("error", str(exc))
         traceback.print_exc()
+
+
+def finish_login():
+    set_phase("logged_in", "Signed in. Finding cameras…")
+    try:
+        cams = client.discover_cameras()
+        if cams:
+            apply_service_flags(services.load_flags())
+            local_ptz.warmup([cam["deviceId"] for cam in cams])
+        set_phase("logged_in", client.discovery.get("note") or f"{len(cams)} camera(s) found.")
+    except Exception as exc:
+        set_phase("logged_in", f"Signed in. Camera setup: {exc}")
+
+
+def renew_sessions(stop):
+    while not stop.is_set():
+        with auth_lock:
+            if client.login and time.time() - client.authenticated_at >= 48 * 3600:
+                client._try_password_relogin()
+        stop.wait(900)
 
 
 def frigate_yaml(state: dict) -> str:
@@ -314,6 +338,9 @@ class Handler(SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(html)
             return
+        if path == "/api/frame.jpeg":
+            self._media_request(path)
+            return
         if path == "/api/state":
             self._json(200, public_state())
             return
@@ -334,7 +361,45 @@ class Handler(SimpleHTTPRequestHandler):
             return
         return super().do_GET()
 
+    def _media_request(self, path):
+        try:
+            if not client.login or not rtsp.running():
+                self._json(503, {"error": "Start the RTSP service and sign in first."})
+                return
+            params = {}
+            if path in ("/api/webrtc", "/api/frame.jpeg"):
+                src = parse_qs(urlparse(self.path).query).get("src", [""])[0]
+                if src not in {f"{cam['deviceId']}_{q}" for cam in client.cameras for q in ("hd", "sd")}:
+                    self._json(404, {"error": "Unknown camera profile"})
+                    return
+                params["src"] = src
+            size = int(self.headers.get("Content-Length", 0))
+            if not 0 <= size <= 131072:
+                self.send_error(413)
+                return
+            gateway.ensure(client.cameras, rtsp.port)
+            response = requests.request(self.command, MEDIA_API + path, params=params,
+                data=self.rfile.read(size), headers={"Host": self.headers["Host"],
+                "Content-Type": self.headers.get("Content-Type", "")}, timeout=30,
+                allow_redirects=False)
+            self.send_response(response.status_code)
+            self.send_header("Content-Type", response.headers.get("Content-Type", "application/octet-stream"))
+            self.send_header("Content-Length", str(len(response.content)))
+            self.end_headers()
+            self.wfile.write(response.content)
+        except (OSError, ValueError, RuntimeError, requests.RequestException) as exc:
+            self._json(503, {"error": str(exc)})
+
     def do_POST(self) -> None:
+        path = urlparse(self.path).path
+        if path.startswith("/onvif/") or path == "/api/webrtc":
+            self._media_request(path)
+            return
+        with auth_lock:
+            self._bridge_post()
+
+    def _bridge_post(self):
+        global client, local_ptz
         path = urlparse(self.path).path
         try:
             body = self._read_json()
@@ -349,6 +414,48 @@ class Handler(SimpleHTTPRequestHandler):
                     self._json(200, {"status": "ok", "response": res})
                 except Exception as exc:
                     self._json(500, {"error": f"PTZ: {exc}"})
+                return
+
+            if path == "/api/dependencies/update":
+                origin = self.headers.get("Origin")
+                if origin and urlparse(origin).netloc != self.headers.get("Host"):
+                    self._json(403, {"error": "Origin does not match this server."})
+                    return
+                try:
+                    dependency_update.start()
+                except RuntimeError as exc:
+                    self._json(409, {"error": str(exc)})
+                    return
+                self._json(202, dependency_update.status())
+                return
+
+            if path == "/api/login/password":
+                region = body.get("region") or "eu"
+                email = str(body.get("email") or "").strip()
+                password = body.get("password")
+                country = str(body.get("countryCode") or ("61" if region == "au" else "49")).lstrip("+")
+                if region not in REGIONS or not email or not isinstance(password, str) or not password or not country.isdigit():
+                    self._json(400, {"error": "A region, account email, password and country calling code are required."})
+                    return
+                if client.login:
+                    self._json(409, {"error": "Sign out before changing accounts."})
+                    return
+                candidate = TuyaClient(DATA)
+                candidate.set_region(region)
+                try:
+                    candidate.password_login(email, password, country)
+                except (RuntimeError, requests.RequestException, ValueError):
+                    self._json(401, {"error": "Tuya login failed. Check the account, region and country code."})
+                    return
+                candidate.generation = client.generation + 1
+                write_private(DATA / "bridge_auth.json", {"email": email, "password": password,
+                              "regionId": region, "countryCode": country})
+                client = candidate
+                local_ptz = LocalPtz(DATA, client)
+                local_ptz.cloud.region_id = region
+                local_ptz.cloud.set_credentials(email, password, country)
+                finish_login()
+                self._json(200, public_state())
                 return
 
             if path == "/api/cloud/auth":
@@ -394,7 +501,9 @@ class Handler(SimpleHTTPRequestHandler):
                 hd_proxy.stop()
                 sd_proxy.stop()
                 rtsp.stop()
+                gateway.stop()
                 client.logout()
+                local_ptz = LocalPtz(DATA, client)
                 set_phase("idle", "Abgemeldet.")
                 self._json(200, public_state())
                 return
@@ -419,6 +528,7 @@ class Handler(SimpleHTTPRequestHandler):
                 self._json(200, public_state())
                 return
             if path == "/api/rtsp/stop":
+                gateway.stop()
                 hd_proxy.stop()
                 sd_proxy.stop()
                 rtsp.stop()
@@ -502,9 +612,16 @@ def main() -> None:
 
     httpd = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"Tuya-Brücke: http://127.0.0.1:{PORT}  (PTZ=LAN-DP 119)")
+    stop = threading.Event()
+    threading.Thread(target=renew_sessions, args=(stop,), daemon=True).start()
+    signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=httpd.shutdown).start())
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
+        pass
+    finally:
+        stop.set()
+        gateway.stop()
         hd_proxy.stop()
         sd_proxy.stop()
         rtsp.stop()

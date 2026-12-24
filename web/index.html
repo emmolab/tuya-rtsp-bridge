@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Turn cheap Tuya / Smart Life / iSmartLife cameras into local RTSP for Frigate and Agent DVR. No ONVIF, no firmware flash.">
+  <meta name="description" content="Turn cheap Tuya / Smart Life / iSmartLife cameras into local RTSP for Frigate and Agent DVR. Manage streams, cameras, and services.">
   <title>Tuya RTSP Bridge</title>
   <link rel="icon" href="/logo.svg" type="image/svg+xml">
   <link rel="icon" href="/favicon.ico">
@@ -147,6 +147,71 @@
     @media (max-width: 1400px) {
       .shell { grid-template-columns: 300px 1fr 340px; }
     }
+
+    /* Administration layout */
+    :root {
+      --bg: #f3f5f4; --panel: #fff; --ink: #172c28; --dim: #667d77;
+      --line: #dce5e1; --amber: #176e5a; --ok: #176e5a; --bad: #a93632;
+    }
+    body { background: var(--bg); font-family: "Segoe UI", sans-serif; }
+    .wrap { height: auto; min-height: 100vh; grid-template-rows: auto 1fr; }
+    header.top { padding: 20px 32px; background: #fff; gap: 20px; }
+    header.top h1 { font-size: 19px; letter-spacing: -.02em; text-transform: none; }
+    header.top .brand img { width: 38px; height: 38px; }
+    .chips { flex-wrap: wrap; justify-content: flex-end; }
+    .chip { border-radius: 99px; padding: 8px 11px; background: #f5f8f6; letter-spacing: 0; font: 600 11px/1 "Segoe UI", sans-serif; }
+    .chip.ok { background: #e4f4ec; border-color: #c4e8d3; }
+    .chip.wait { background: #fff5d9; border-color: #f1dfab; color: #866319; }
+    .chip.bad { background: #fff0ee; border-color: #f4d1cd; }
+    .shell { grid-template-columns: 290px minmax(0, 1fr) 300px; align-items: start; gap: 20px; padding: 26px 32px; }
+    .rail, .ops, .main { overflow: visible; min-width: 0; }
+    .rail, .ops { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 20px; }
+    .main { padding: 4px 0; }
+    .rail { gap: 14px; }
+    button { border-radius: 8px; background: #fff; color: var(--ink); font-size: 13px; font-weight: 600; }
+    button:hover { color: var(--amber); border-color: var(--amber); }
+    button.pri { background: var(--amber); border-color: var(--amber); color: #fff; }
+    button.pri:hover { color: #fff; }
+    button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid #92cdbb; outline-offset: 2px; }
+    select, input:not([type=checkbox]) { width: 100%; border: 1px solid var(--line); border-radius: 8px; background: #f9fbfa; color: var(--ink); min-height: 44px; padding: 0 12px; }
+    #passwordLogin { display: grid; gap: 6px; }
+    #passwordLogin label:not(:first-child) { margin-top: 7px; }
+    #passwordLogin button { margin-top: 8px; }
+    label.k, .ops h2 { font-size: 11px; font-weight: 700; letter-spacing: .09em; color: var(--dim); }
+    .qr-wrap { max-width: 190px; width: 100%; align-self: center; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+    .qr-wrap .ph { color: var(--dim); font-size: 13px; }
+    .card { border-radius: 14px; padding: 20px; box-shadow: 0 3px 12px rgba(22, 52, 43, .035); }
+    .card h3 { font-size: 17px; }
+    .card .row { gap: 20px; }
+    .card .row > div:first-child { min-width: 0; }
+    .url, .id, pre, .log { font-family: "Cascadia Code", Consolas, monospace; }
+    .url { font-size: 12px; color: #396b5e; }
+    .ptz { gap: 4px; }
+    .ptz button { background: #f5f8f6; }
+    .sw { padding: 12px 0; }
+    .sw input { accent-color: var(--amber); }
+    .sw .d { margin-top: 3px; }
+    .ops h2 { margin: 22px 0 8px; }
+    .ops h2:first-child { margin-top: 0; }
+    .ops .stack { margin: 10px 0; }
+    .empty, pre { background: #fff; border-radius: 12px; }
+    pre { color: #3b5d54; }
+    .log { white-space: pre-wrap; }
+    #cameraPlayer { background: #15251f; border-radius: 14px; padding: 16px; margin-bottom: 16px; }
+    #cameraPlayer video { width: 100%; max-height: 480px; background: #000; border-radius: 8px; display: block; margin-bottom: 10px; }
+    #cameraPlayer button { margin-right: 8px; }
+    @media (max-width: 1050px) {
+      .shell { grid-template-columns: 260px minmax(0, 1fr); padding: 20px; }
+      .ops { grid-column: 1 / -1; }
+    }
+    @media (max-width: 700px) {
+      header.top { display: flex; flex-wrap: wrap; padding: 16px; }
+      .chips { justify-content: flex-start; }
+      .shell { display: flex; flex-direction: column; padding: 16px; }
+      .rail, .main, .ops { width: 100%; }
+      .card .row { align-items: flex-start; flex-wrap: wrap; }
+      .qr-wrap { max-width: 150px; }
+    }
   </style>
 </head>
 <body>
@@ -169,6 +234,15 @@
           <label class="k" for="region">Server</label>
           <select id="region"></select>
         </div>
+        <form id="passwordLogin">
+          <label class="k" for="email">Email</label>
+          <input id="email" type="email" autocomplete="username" required>
+          <label class="k" for="password">Password</label>
+          <input id="password" type="password" autocomplete="current-password" required>
+          <label class="k" for="countryCode">Country calling code</label>
+          <input id="countryCode" value="49" inputmode="numeric" required>
+          <button class="pri" type="submit">Sign in</button>
+        </form>
         <div class="qr-wrap" id="qrBox"><div class="ph">No QR</div></div>
         <p class="hint" id="hint">Smart Life: <strong>scan</strong>, then confirm.</p>
         <div class="actions">
@@ -206,6 +280,11 @@
         <label class="sw"><input type="checkbox" id="fWd"><div><div class="t">Watchdog</div><div class="d">restarts dead streams</div></div></label>
         <label class="sw"><input type="checkbox" id="fHls"><div><div class="t">HLS / VLC</div><div class="d">expensive x264 transcode</div></div></label>
         <label class="sw"><input type="checkbox" id="fArch"><div><div class="t">Bridge archive</div><div class="d">else Agent / Frigate</div></div></label>
+        <h2>Dependencies</h2>
+        <p class="hint" id="dependencyStatus"></p>
+        <div class="stack"><button id="btnUpdateDependencies">Update Python dependencies</button></div>
+        <h2>ONVIF</h2>
+        <p class="hint" id="onvifUrl"></p>
         <h2>Restart</h2>
         <div class="stack">
           <button id="btnRstRtsp">Restart engine (:8554)</button>
@@ -243,6 +322,12 @@
       return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
     }
     function render(s) {
+      $("onvifUrl").textContent = s.onvifUrl || "";
+      const dependencies = s.dependencies || {};
+      $("btnUpdateDependencies").disabled = !dependencies.available || dependencies.status === "running";
+      $("dependencyStatus").textContent = dependencies.message || (dependencies.available
+        ? "Update packages in the app’s virtual environment."
+        : "For Docker or Home Assistant, rebuild or update the app image. For packaged installs, use the installer.");
       const sel = $("region");
       if (!sel.dataset.ready) {
         sel.innerHTML = "";
@@ -253,8 +338,9 @@
           sel.appendChild(o);
         });
         sel.dataset.ready = "1";
+        sel.value = s.region;
       }
-      if (document.activeElement !== sel) sel.value = s.region;
+
 
       const phaseMap = { idle:["Ready",""], waiting:["Waiting scan","wait"], logged_in:["Signed in","ok"], error:["Error","bad"] };
       const [pt, pk] = phaseMap[s.phase] || [s.phase, ""];
@@ -305,6 +391,7 @@
                 <div class="id">${escapeHtml(c.deviceId)}</div>
                 <div class="url">${escapeHtml(c.rtspHd)}</div>
                 <button data-copy="${encodeURIComponent(c.rtspHd)}">Copy HD</button>
+                <button data-view="${escapeHtml(c.deviceId)}">Watch / talk</button>
               </div>
               <div class="ptz">
                 <div></div>
@@ -319,6 +406,9 @@
               </div>
             </div>
           </article>`).join("");
+        $("camTable").querySelectorAll("[data-view]").forEach(b => {
+          b.onclick = () => openCamera(b.dataset.view);
+        });
         $("camTable").querySelectorAll("[data-copy]").forEach(b => {
           b.onclick = () => {
             const t = b.textContent;
@@ -377,6 +467,65 @@
     ["fRtsp","fWd","fHls","fArch"].forEach(id => {
       $(id).onchange = () => setFlags();
     });
+    $("region").onchange = () => {
+      if ($("region").value === "au") $("countryCode").value = "61";
+    };
+    $("passwordLogin").onsubmit = async (event) => {
+      event.preventDefault();
+      try {
+        const state = await api("/api/login/password", {region: $("region").value,
+          email: $("email").value, password: $("password").value,
+          countryCode: $("countryCode").value});
+        $("password").value = "";
+        render(state);
+      } catch (e) { chip($("phaseChip"), e.message, "bad"); }
+    };
+    async function openCamera(device) {
+      const old = document.getElementById("cameraPlayer");
+      if (old) old.remove();
+      const container = document.createElement("div");
+      container.id = "cameraPlayer";
+      const video = document.createElement("video");
+      video.autoplay = true;
+      video.controls = true;
+      video.playsInline = true;
+      const mic = document.createElement("button");
+      mic.textContent = "Enable microphone";
+      const close = document.createElement("button");
+      close.textContent = "Close";
+      container.append(video, mic, close);
+      document.querySelector(".main").prepend(container);
+      let pc;
+      let microphone;
+      async function connect(talk) {
+        if (pc) pc.close();
+        pc = new RTCPeerConnection();
+        pc.addTransceiver("video", {direction:"recvonly"});
+        if (talk) {
+          microphone = await navigator.mediaDevices.getUserMedia({audio:true});
+          microphone.getTracks().forEach(track => pc.addTrack(track, microphone));
+        } else pc.addTransceiver("audio", {direction:"recvonly"});
+        pc.ontrack = e => { video.srcObject = e.streams[0]; };
+        await pc.setLocalDescription(await pc.createOffer());
+        await new Promise(resolve => {
+          if (pc.iceGatheringState === "complete") resolve();
+          else pc.addEventListener("icegatheringstatechange", () => {
+            if (pc.iceGatheringState === "complete") resolve();
+          });
+        });
+        await pc.setRemoteDescription(await api("/api/webrtc?src=" + encodeURIComponent(device + "_hd"), pc.localDescription));
+      }
+      mic.onclick = async () => {
+        try { await connect(true); mic.disabled = true; }
+        catch (e) { mic.textContent = e.message; }
+      };
+      close.onclick = () => { if (pc) pc.close(); if (microphone) microphone.getTracks().forEach(t => t.stop()); container.remove(); };
+      try { await connect(false); } catch(e) { mic.textContent = e.message; }
+    }
+    $("btnUpdateDependencies").onclick = async () => {
+      try { await api("/api/dependencies/update", {}); await tick(); }
+      catch (e) { $("dependencyStatus").textContent = e.message; }
+    };
     $("btnQr").onclick = async () => {
       lastQrId = "";
       render(await api("/api/qr/start", { region: $("region").value }));

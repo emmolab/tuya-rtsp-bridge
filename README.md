@@ -199,3 +199,19 @@ Vendored engine: MIT, Copyright (c) 2025 seydx — full text in [NOTICE.md](NOTI
 Tuya, Smart Life, and iSmartLife are trademarks of their owners. This project is not affiliated with Tuya Inc. or with seydx beyond using their MIT-licensed engine with credit.
 
 Names, local data, bundled licenses: [docs/legal.md](docs/legal.md).
+
+
+### Password login, ONVIF and WebRTC
+
+Select your server region and enter the Smart Life account email, password and country calling code in the web UI. Australian accounts can select Australia, which uses the Central Europe server and calling code 61. Password login stores credentials in the bridge data directory for automatic session renewal. Sign out removes the saved credentials. The bridge UI listens on the local network and uses HTTP, so protect access to that network.
+
+The camera card provides a WebRTC viewer and microphone control. Browser microphone access requires HTTPS or localhost, and talkback depends on the camera and its negotiated audio codec. ONVIF clients can use the device service URL shown in the UI. ONVIF profiles are available through the gateway on RTSP port 8556. WebRTC uses TCP and UDP port 8555. Docker Desktop installations may need `TUYA_WEBRTC_HOST` set to the host's reachable address.
+
+Docker builds include go2rtc 1.10.0. For other installations, put go2rtc on PATH or in the application bin directory. ONVIF discovery via WS-Discovery is not provided by this gateway, so enter the service URL manually.
+
+
+### Updating dependencies
+
+In a source checkout started with `launch.sh` or `launch.bat`, open the admin page and choose **Update Python dependencies**. The updater upgrades packages listed in `requirements.txt` inside the app's `.venv`. Its status appears on the page. Restart the app after a successful update.
+
+For Docker, rebuild and restart the image with `docker compose up -d --build`. For Docker Desktop, include `-f docker-compose.ports.yml` in that command. Home Assistant add-on installations update through the add-on. Packaged installations use a new installer release. These methods also update bundled components when the corresponding image or release changes.

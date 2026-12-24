@@ -12,10 +12,14 @@ services:
     ports:
       - "8787:8787"
       - "8554:8554"
+      - "8555:8555/tcp"
+      - "8555:8555/udp"
+      - "8556:8556"
     environment:
       TUYA_BRIDGE_ROOT: /app
       XDG_DATA_HOME: /data
       XDG_CONFIG_HOME: /config
+      TUYA_WEBRTC_HOST: ${TUYA_WEBRTC_HOST:-}
       PYTHONUNBUFFERED: "1"
     volumes:
       - ./data:/data

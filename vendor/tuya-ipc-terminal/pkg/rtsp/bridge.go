@@ -332,11 +332,13 @@ func (wb *WebRTCBridge) setupPeerConnection(webRTCConfig *tuya.WebRTCConfig) err
 			for _, tr := range wb.peerConnection.GetTransceivers() {
 				if tr.Receiver() == receiver && tr.Kind() == pion.RTPCodecTypeAudio {
 					if tr.Direction() == pion.RTPTransceiverDirectionSendrecv || tr.Direction() == pion.RTPTransceiverDirectionSendonly {
-						localTrack, _ := pion.NewTrackLocalStaticRTP(
-							pion.RTPCodecCapability{MimeType: track.Codec().MimeType},
+						localTrack, err := pion.NewTrackLocalStaticRTP(
+							codec.RTPCodecCapability,
 							"audio-backchannel", "pion",
 						)
-						tr.Sender().ReplaceTrack(localTrack)
+						if err != nil || tr.Sender() == nil || tr.Sender().ReplaceTrack(localTrack) != nil {
+							break
+						}
 						wb.backchannel = localTrack
 						core.Logger.Trace().Msgf("Setup backchannel track")
 						break

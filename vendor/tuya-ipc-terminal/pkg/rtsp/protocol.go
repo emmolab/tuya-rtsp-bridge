@@ -287,7 +287,17 @@ func (s *RTSPServer) handleOptions(client *RTSPClient, request *RTSPRequest) {
 
 func (s *RTSPServer) handleDescribe(client *RTSPClient, request *RTSPRequest) {
 	// Generate SDP for the camera stream
-	sdp := s.generateSDP(client.stream.camera, request.URL, client.stream.resolution)
+	baseURL, _, _ := strings.Cut(request.URL, "?")
+	backchannel := false
+	if u, err := url.Parse(request.URL); err == nil {
+		backchannel = u.Query().Get("backchannel") == "1"
+	}
+	for key, value := range request.Headers {
+		if strings.EqualFold(key, "Require") && strings.Contains(value, "www.onvif.org/ver20/backchannel") {
+			backchannel = true
+		}
+	}
+	sdp := s.generateSDP(client.stream.camera, baseURL, client.stream.resolution, backchannel)
 
 	headers := map[string]string{
 		"CSeq":          strconv.Itoa(request.CSeq),
@@ -513,7 +523,7 @@ func (s *RTSPServer) handleUnsupportedMethod(client *RTSPClient, request *RTSPRe
 	sendRTSPResponse(client.conn, 501, "Not Implemented", headers, "")
 }
 
-func (s *RTSPServer) generateSDP(camera *storage.CameraInfo, baseURL string, resolution string) string {
+func (s *RTSPServer) generateSDP(camera *storage.CameraInfo, baseURL string, resolution string, backchannel bool) string {
 	sdp := "v=0\r\n"
 	sdp += fmt.Sprintf("o=- %d %d IN IP4 0.0.0.0\r\n", time.Now().Unix(), time.Now().Unix())
 	sdp += "s=Tuya Camera Stream\r\n"
@@ -596,11 +606,18 @@ func (s *RTSPServer) generateSDP(camera *storage.CameraInfo, baseURL string, res
 		audioSdp += "a=rtpmap:0 PCMU/8000\r\n"
 	}
 
+	backSdp := ""
+	if backchannel && skill != nil && len(skill.Audios) > 0 {
+		switch skill.Audios[0].CodecType {
+		case 101, 105, 106:
+			backSdp = audioSdp + fmt.Sprintf("a=control:%s/backchannel\r\na=sendonly\r\n", baseURL)
+		}
+	}
 	audioSdp += fmt.Sprintf("a=control:%s/audio\r\n", baseURL)
 	audioSdp += "a=recvonly\r\n"
 
-	// No backchannel track: VLC/LIVE555 often refuses the whole SDP with sendonly audio.
-	finalSdp := sdp + videoSdp + audioSdp
+	// Keep ordinary viewers on the two-track description.
+	finalSdp := sdp + videoSdp + audioSdp + backSdp
 
 	return finalSdp
 }

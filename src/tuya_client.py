@@ -11,12 +11,15 @@ from typing import Any, Optional
 
 import requests
 
+from private_json import write_private
+
 REGIONS = {
     "eu": {
         "key": "eu-central",
         "host": "protect-eu.ismartlife.me",
         "label": "Western Europe (EU)",
     },
+    "au": {"key": "eu-central", "host": "protect-eu.ismartlife.me", "label": "Australia (+61)"},
     "we": {
         "key": "eu-east",
         "host": "protect-we.ismartlife.me",
@@ -168,6 +171,7 @@ class TuyaClient:
         self.last_poll: Optional[str] = None
         self.poll_count = 0
         self.generation = 0
+        self.authenticated_at = 0.0
 
     def set_region(self, region_id: str) -> None:
         if region_id not in REGIONS:
@@ -196,47 +200,27 @@ class TuyaClient:
 
     def _post(self, path: str, payload: Any = None, referer: str = "/login") -> dict:
         data = None if payload is None else json.dumps(payload)
-        resp = self.session.post(
-            self._url(path),
-            data=data,
-            headers=self._headers(referer),
-            timeout=30,
-        )
-        # Auto-relogin once on expired protect session when cloud_auth password exists.
-        if resp.status_code in (401, 403) or (
-            resp.status_code == 200
-            and "USER_SESSION_INVALID" in (resp.text or "")
-        ):
-            if self._try_password_relogin():
-                resp = self.session.post(
-                    self._url(path),
-                    data=data,
-                    headers=self._headers(referer),
-                    timeout=30,
-                )
-        resp.raise_for_status()
-        body = resp.json()
-        if not body.get("success"):
-            msg = body.get("errorMsg") or body.get("msg") or "Tuya-API-Fehler"
-            if "USER_SESSION_INVALID" in str(msg) and self._try_password_relogin():
-                resp = self.session.post(
-                    self._url(path),
-                    data=data,
-                    headers=self._headers(referer),
-                    timeout=30,
-                )
-                resp.raise_for_status()
-                body = resp.json()
-                if body.get("success"):
-                    return body
-            raise RuntimeError(msg)
-        return body
+        for attempt in range(2):
+            resp = self.session.post(self._url(path), data=data,
+                                     headers=self._headers(referer), timeout=30)
+            expired = resp.status_code in (401, 403) or (
+                resp.status_code == 200 and "USER_SESSION_INVALID" in resp.text
+            )
+            if expired and attempt == 0 and self.login and self._try_password_relogin():
+                continue
+            resp.raise_for_status()
+            body = resp.json()
+            if not body.get("success"):
+                raise RuntimeError(body.get("errorMsg") or body.get("msg") or "Tuya API error")
+            return body
 
     def _cloud_auth_path(self) -> Path:
         return self.data_dir / "cloud_auth.json"
 
     def _load_cloud_password(self) -> tuple[Optional[str], Optional[str], str]:
-        p = self._cloud_auth_path()
+        p = self.data_dir / "bridge_auth.json"
+        if not p.exists():
+            p = self._cloud_auth_path()
         if not p.exists():
             return None, None, "49"
         try:
@@ -248,6 +232,12 @@ class TuyaClient:
         email = (data.get("email") or "").strip() or None
         password = data.get("password") or None
         country = str(data.get("countryCode") or "49")
+        if data.get("regionId", self.region_id) != self.region_id:
+            return None, None, country
+        if self.login:
+            account = self.login.get("email") or self.login.get("username")
+            if account and str(account).casefold() != (email or "").casefold():
+                return None, None, country
         return email, password, country
 
     def password_login(
@@ -266,9 +256,9 @@ class TuyaClient:
         origin = f"https://{self.host}"
         headers = self._headers("/login")
         # fresh jar for login
-        self.session = requests.Session()
-        self.session.get(origin + "/login", timeout=20)
-        tok = self.session.post(
+        session = requests.Session()
+        session.get(origin + "/login", timeout=20)
+        tok = session.post(
             origin + "/api/login/token",
             json={"countryCode": str(country_code), "username": email, "isUid": False},
             headers=headers,
@@ -286,7 +276,7 @@ class TuyaClient:
         enc = pub.encrypt(
             hashlib.md5(password.encode()).hexdigest().encode(), padding.PKCS1v15()
         ).hex()
-        body = self.session.post(
+        body = session.post(
             origin + "/api/private/email/login",
             json={
                 "countryCode": str(country_code),
@@ -306,6 +296,8 @@ class TuyaClient:
         login = body.get("result")
         if not isinstance(login, dict) or not login.get("sid"):
             raise RuntimeError("Passwort-Login ohne SID")
+        self.session = session
+        self.authenticated_at = time.time()
         self.login = login
         self.token = None
         self.save_session()
@@ -331,11 +323,7 @@ class TuyaClient:
                 self.password_login(email, password, country)
             else:
                 raise RuntimeError("Nicht eingeloggt")
-        try:
-            self._post("/api/customized/web/app/info", payload=None, referer="/playback")
-        except Exception:
-            if not self._try_password_relogin():
-                raise
+        self._post("/api/customized/web/app/info", payload=None, referer="/playback")
 
     def generate_qr(self) -> str:
         self.session.get(self._url("/login"), timeout=20)
@@ -466,6 +454,8 @@ class TuyaClient:
         session = {
             "region": self.region_key,
             "email": email,
+            "regionId": self.region_id,
+            "authenticatedAt": self.authenticated_at,
             "lastRefresh": _utc_iso(),
             "userKey": _user_key(self.region_key, email),
             "sessionData": {
@@ -478,7 +468,7 @@ class TuyaClient:
             },
         }
         path = self.data_dir / f"user_{session['userKey']}.json"
-        path.write_text(json.dumps(session, indent=2, ensure_ascii=False), encoding="utf-8")
+        write_private(path, session)
         return path
 
     def load_latest_session(self) -> bool:
@@ -496,6 +486,9 @@ class TuyaClient:
             if info["host"] == host or info["key"] == self.region_key:
                 self.region_id = rid
                 break
+        if data.get("regionId") in REGIONS and REGIONS[data["regionId"]]["host"] == host:
+            self.region_id = data["regionId"]
+        self.authenticated_at = data.get("authenticatedAt") or 0
         self.login = sd.get("loginResult")
         self.session = requests.Session()
         for c in sd.get("cookies") or []:
@@ -645,6 +638,9 @@ class TuyaClient:
         return cameras
 
     def logout(self) -> None:
+        self.generation += 1
+        (self.data_dir / "bridge_auth.json").unlink(missing_ok=True)
+        self._cloud_auth_path().unlink(missing_ok=True)
         for f in self.data_dir.glob("user_*.json"):
             f.unlink(missing_ok=True)
         cam = self.data_dir / "cameras.json"

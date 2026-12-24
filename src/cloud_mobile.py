@@ -20,6 +20,8 @@ from typing import Any, Optional
 
 import requests
 
+from private_json import write_private
+
 # Public Tuya Smart app credentials (reverse-engineered — NOT user IoT keys)
 # Protect web sid validates against this app key, not Smart Life.
 _APP_KEY = "3fjrekuxank9eaej3gcx"
@@ -34,6 +36,7 @@ _AUTH_FILE = "cloud_auth.json"
 
 # protect host by region id used in tuya_client
 _PROTECT_HOST = {
+    "au": "protect-eu.ismartlife.me",
     "eu": "protect-eu.ismartlife.me",
     "we": "protect-we.ismartlife.me",
     "us": "protect-us.ismartlife.me",
@@ -153,12 +156,7 @@ class CloudMobile:
             "regionId": self.region_id,
             "via": "protect_password_sid",
         }
-        path = self._auth_path()
-        path.write_text(json.dumps(out, indent=2), encoding="utf-8")
-        try:
-            path.chmod(0o600)
-        except Exception:
-            pass
+        write_private(self._auth_path(), out)
 
     def set_credentials(
         self, email: str, password: str, country_code: str = "49"
