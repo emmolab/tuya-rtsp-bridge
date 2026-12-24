@@ -16,6 +16,10 @@ services:
       TUYA_BRIDGE_ROOT: /app
       XDG_DATA_HOME: /data
       XDG_CONFIG_HOME: /config
+      TUYA_WEBRTC_HOST: ${TUYA_WEBRTC_HOST:-}
+      TUYA_WEBRTC_PORT: ${TUYA_WEBRTC_PORT:-8555}
+      TUYA_HTTPS_CERT: ${TUYA_HTTPS_CERT:-}
+      TUYA_HTTPS_KEY: ${TUYA_HTTPS_KEY:-}
       PYTHONUNBUFFERED: "1"
     volumes:
       - ./data:/data

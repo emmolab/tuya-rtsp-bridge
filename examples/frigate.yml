@@ -1,16 +1,24 @@
-# Example Frigate config — placeholders only
-
-mqtt:
-  enabled: false
+# Replace BRIDGE_HOST and CameraName with the bridge address and camera path.
+# Merge these sections into your existing Frigate configuration.
+go2rtc:
+  streams:
+    living_room:
+      - "rtsp://BRIDGE_HOST:8554/CameraName/hd#backchannel=0"
+    living_room_talk:
+      - "rtsp://BRIDGE_HOST:8554/CameraName/hd?backchannel=1"
+  # If needed, add your Frigate host address as a WebRTC candidate.
+  # webrtc:
+  #   candidates:
+  #     - FRIGATE_HOST:8555
 
 cameras:
   living_room:
     ffmpeg:
       inputs:
-        - path: rtsp://127.0.0.1:8554/CameraName/hd
+        - path: rtsp://127.0.0.1:8554/living_room
           input_args: preset-rtsp-restream
-          roles: [record, detect]
-    detect:
-      width: 1920
-      height: 1080
-      fps: 5
+          roles: [detect, record]
+    live:
+      streams:
+        Live: living_room
+        Two-way audio: living_room_talk

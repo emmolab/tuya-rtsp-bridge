@@ -6,6 +6,7 @@ import json
 import os
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -25,7 +26,7 @@ from PIL import Image
 
 from rtsp_manager import RtspManager
 from hd_proxy import MultiHdProxy
-from tuya_client import REGIONS, TuyaClient, safe_poll_text, slug
+from tuya_client import REGIONS, TuyaClient, TuyaLoginError, safe_poll_text, slug
 from local_ptz import LocalPtz
 import services
 
@@ -74,9 +75,17 @@ def public_state() -> dict:
     ip = lan_ip()
     login = client.login or {}
     cameras = []
+    used_names = set()
     for cam in client.cameras:
         path = cam.get("rtspPath") or f"/{cam.get('deviceId')}"
         fid = slug(cam.get("deviceName") or cam.get("deviceId") or "cam")
+        base = fid
+        suffix = 2
+        while fid in used_names or f"{fid}_talk" in used_names or fid.endswith("_talk"):
+            fid = f"{base}_{suffix}"
+            suffix += 1
+        used_names.add(fid)
+        used_names.add(f"{fid}_talk")
         cameras.append(
             {
                 **cam,
@@ -90,7 +99,7 @@ def public_state() -> dict:
     with state_lock:
         phase = ui_state["phase"]
         message = ui_state["message"]
-    return {
+    state = {
         "phase": phase,
         "message": message,
         "region": client.region_id,
@@ -123,6 +132,8 @@ def public_state() -> dict:
         **services.status(),
         "hlsRunning": any((v or {}).get("running") for v in hd_proxy.status().values()),
     }
+    state["frigateConfig"] = frigate_yaml(state)
+    return state
 
 
 def apply_service_flags(body: dict) -> dict:
@@ -272,19 +283,40 @@ def renew_sessions(stop):
 
 
 def frigate_yaml(state: dict) -> str:
-    lines = ["mqtt:", "  enabled: false", "", "cameras:"]
-    if not state["cameras"]:
-        lines.append("  # no cameras yet")
-        return "\n".join(lines) + "\n"
-    for cam in state["cameras"]:
-        cid = cam["frigateId"]
+    cameras = state["cameras"]
+    if not cameras:
+        return "# Discover cameras to generate the Frigate configuration.\n"
+
+    lines = [
+        "# Merge these sections into your existing Frigate config.",
+        "# Set go2rtc.webrtc.candidates to your Frigate host address if needed.",
+        "go2rtc:",
+        "  streams:",
+    ]
+    for cam in cameras:
+        name = cam["frigateId"]
+        source = cam["rtspHd"]
         lines += [
-            f"  {cid}:",
+            f"    {name}:",
+            f"      - {json.dumps(source + '#backchannel=0')}",
+            f"    {name}_talk:",
+            f"      - {json.dumps(source + '?backchannel=1')}",
+        ]
+
+    lines += ["", "cameras:"]
+    for cam in cameras:
+        name = cam["frigateId"]
+        lines += [
+            f"  {name}:",
             "    ffmpeg:",
             "      inputs:",
-            f"        - path: {cam['rtspHd']}",
+            f"        - path: rtsp://127.0.0.1:8554/{name}",
+            "          input_args: preset-rtsp-restream",
             "          roles: [detect, record]",
-            f"        # SD: {cam['rtspSd']}",
+            "    live:",
+            "      streams:",
+            f"        Live: {name}",
+            f"        Two-way audio: {name}_talk",
             "",
         ]
     return "\n".join(lines)
@@ -444,8 +476,14 @@ class Handler(SimpleHTTPRequestHandler):
                 candidate.set_region(region)
                 try:
                     candidate.password_login(email, password, country)
-                except (RuntimeError, requests.RequestException, ValueError):
-                    self._json(401, {"error": "Tuya login failed. Check the account, region and country code."})
+                except TuyaLoginError as exc:
+                    self._json(401, {"error": str(exc)})
+                    return
+                except requests.RequestException:
+                    self._json(502, {"error": "Could not reach Tuya's login service. Check the network and try again."})
+                    return
+                except (RuntimeError, ValueError, KeyError):
+                    self._json(502, {"error": "Tuya returned an unexpected login response. Try QR sign-in."})
                     return
                 candidate.generation = client.generation + 1
                 write_private(DATA / "bridge_auth.json", {"email": email, "password": password,
@@ -498,13 +536,15 @@ class Handler(SimpleHTTPRequestHandler):
                 self._json(200, public_state())
                 return
             if path == "/api/logout":
+                services.set_watchdog(False)
+                services.set_archive(False)
                 hd_proxy.stop()
                 sd_proxy.stop()
                 rtsp.stop()
                 gateway.stop()
                 client.logout()
                 local_ptz = LocalPtz(DATA, client)
-                set_phase("idle", "Abgemeldet.")
+                set_phase("idle", "Signed out.")
                 self._json(200, public_state())
                 return
             if path == "/api/cameras/refresh":
@@ -611,6 +651,19 @@ def main() -> None:
             set_phase("logged_in", f"Sitzung geladen. Kamerasuche: {exc}")
 
     httpd = ThreadingHTTPServer((HOST, PORT), Handler)
+    httpsd = None
+    cert = os.environ.get("TUYA_HTTPS_CERT")
+    key = os.environ.get("TUYA_HTTPS_KEY")
+    if cert or key:
+        if not cert or not key:
+            raise RuntimeError("Set both TUYA_HTTPS_CERT and TUYA_HTTPS_KEY.")
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        https_port = int(os.environ.get("TUYA_HTTPS_PORT", "8788"))
+        httpsd = ThreadingHTTPServer((HOST, https_port), Handler)
+        httpsd.socket = context.wrap_socket(httpsd.socket, server_side=True)
+        threading.Thread(target=httpsd.serve_forever, daemon=True).start()
+        print(f"HTTPS admin page listening on port {https_port}")
     print(f"Tuya-Brücke: http://127.0.0.1:{PORT}  (PTZ=LAN-DP 119)")
     stop = threading.Event()
     threading.Thread(target=renew_sessions, args=(stop,), daemon=True).start()
@@ -621,6 +674,9 @@ def main() -> None:
         pass
     finally:
         stop.set()
+        if httpsd:
+            httpsd.shutdown()
+            httpsd.server_close()
         gateway.stop()
         hd_proxy.stop()
         sd_proxy.stop()

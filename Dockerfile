@@ -11,7 +11,7 @@ RUN go build -trimpath -ldflags="-s -w" -o /out/tuya-ipc-terminal .
 
 FROM python:3.12-slim-bookworm
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg ca-certificates \
+    && apt-get install -y --no-install-recommends ffmpeg ca-certificates procps \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 1000 --shell /usr/sbin/nologin bridge
 
@@ -35,7 +35,7 @@ ENV TUYA_BRIDGE_ROOT=/app \
     PATH="/app/bin:${PATH}"
 
 USER bridge
-EXPOSE 8787 8554 8555/tcp 8555/udp 8556
+EXPOSE 8787 8788 8554 8555/tcp 8555/udp 8556
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/api/state', timeout=3)"
 

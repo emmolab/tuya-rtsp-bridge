@@ -20,6 +20,11 @@ REGIONS = {
         "label": "Western Europe (EU)",
     },
     "au": {"key": "eu-central", "host": "protect-eu.ismartlife.me", "label": "Australia (+61)"},
+    "sg": {
+        "key": "singapore",
+        "host": "protect-sg.ismartlife.me",
+        "label": "Singapore",
+    },
     "we": {
         "key": "eu-east",
         "host": "protect-we.ismartlife.me",
@@ -155,6 +160,24 @@ def safe_poll_text(raw: Any) -> str:
     return text[:400]
 
 
+class TuyaLoginError(RuntimeError):
+    """A login response rejected by Tuya."""
+
+    def __init__(self, body: dict):
+        code = str(body.get("errorCode") or "")
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", code):
+            code = "unknown"
+        if code == "USER_PASSWD_WRONG":
+            message = (
+                "Tuya rejected the password login (USER_PASSWD_WRONG). "
+                "The cause cannot be determined from this response. "
+                "Use QR sign-in to connect while investigating."
+            )
+        else:
+            message = f"Tuya rejected the login (code: {code}). Try QR sign-in."
+        super().__init__(message)
+
+
 class TuyaClient:
     def __init__(self, data_dir: Path):
         self.data_dir = data_dir
@@ -265,9 +288,7 @@ class TuyaClient:
             timeout=20,
         ).json()
         if not tok.get("success"):
-            raise RuntimeError(
-                tok.get("errorMsg") or tok.get("errorCode") or "Login-Token fehlgeschlagen"
-            )
+            raise TuyaLoginError(tok)
         tres = tok["result"]
         pb = tres.get("pbKey") or ""
         token = tres.get("token")
@@ -290,9 +311,7 @@ class TuyaClient:
             timeout=20,
         ).json()
         if not body.get("success"):
-            raise RuntimeError(
-                body.get("errorMsg") or body.get("errorCode") or "Passwort-Login fehlgeschlagen"
-            )
+            raise TuyaLoginError(body)
         login = body.get("result")
         if not isinstance(login, dict) or not login.get("sid"):
             raise RuntimeError("Passwort-Login ohne SID")
@@ -652,6 +671,9 @@ class TuyaClient:
         self.cameras = []
         self.discovery = {}
         self.last_error = None
+        self.last_poll = None
+        self.poll_count = 0
+        self.authenticated_at = 0.0
 
 
 def slug(name: str) -> str:

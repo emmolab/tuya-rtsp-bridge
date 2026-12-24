@@ -13,9 +13,11 @@ boot: auto
 host_network: true
 ports:
   8787/tcp: 8787
+  8788/tcp: 8788
   8554/tcp: 8554
 ports_description:
   8787/tcp: Web UI / API (Create QR, camera list)
+  8788/tcp: Optional HTTPS web UI
   8554/tcp: RTSP for NVR clients
 map:
   - addon_config:rw

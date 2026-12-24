@@ -200,6 +200,7 @@
     #cameraPlayer { background: #15251f; border-radius: 14px; padding: 16px; margin-bottom: 16px; }
     #cameraPlayer video { width: 100%; max-height: 480px; background: #000; border-radius: 8px; display: block; margin-bottom: 10px; }
     #cameraPlayer button { margin-right: 8px; }
+    #cameraPlayer .player-status { color: #dcece5; margin-top: 10px; font-size: 13px; }
     @media (max-width: 1050px) {
       .shell { grid-template-columns: 260px minmax(0, 1fr); padding: 20px; }
       .ops { grid-column: 1 / -1; }
@@ -245,6 +246,7 @@
         </form>
         <div class="qr-wrap" id="qrBox"><div class="ph">No QR</div></div>
         <p class="hint" id="hint">Smart Life: <strong>scan</strong>, then confirm.</p>
+        <p class="hint" id="loginStatus" role="status" aria-live="polite"></p>
         <div class="actions">
           <button class="pri" id="btnQr">Create QR</button>
           <button class="ghost" id="btnOut">Sign out</button>
@@ -300,6 +302,7 @@
     let lastQrId = "";
     let yamlText = "";
     let applying = false;
+    let closeCamera = null;
 
     function chip(el, text, kind) {
       el.textContent = text;
@@ -434,15 +437,8 @@
         });
       }
 
-      let y = "# no cameras yet";
-      if ((s.cameras||[]).length) {
-        y = "mqtt:\n  enabled: false\n\ncameras:\n";
-        s.cameras.forEach(c => {
-          y += `  ${c.frigateId}:\n    ffmpeg:\n      inputs:\n        - path: ${c.rtspHd}\n          roles: [detect, record]\n`;
-        });
-      }
-      yamlText = y;
-      $("yamlBox").textContent = y;
+      yamlText = s.frigateConfig || "# Discover cameras to generate the Frigate configuration.";
+      $("yamlBox").textContent = yamlText;
       $("logBox").textContent = [s.lastPoll, ...((s.rtsp && s.rtsp.log) || [])].filter(Boolean).join("\n");
       $("btnRefresh").disabled = !s.loggedIn;
     }
@@ -472,17 +468,18 @@
     };
     $("passwordLogin").onsubmit = async (event) => {
       event.preventDefault();
+      $("loginStatus").textContent = "Signing in…";
       try {
         const state = await api("/api/login/password", {region: $("region").value,
           email: $("email").value, password: $("password").value,
           countryCode: $("countryCode").value});
         $("password").value = "";
+        $("loginStatus").textContent = "Signed in.";
         render(state);
-      } catch (e) { chip($("phaseChip"), e.message, "bad"); }
+      } catch (e) { $("loginStatus").textContent = e.message; }
     };
     async function openCamera(device) {
-      const old = document.getElementById("cameraPlayer");
-      if (old) old.remove();
+      if (closeCamera) closeCamera();
       const container = document.createElement("div");
       container.id = "cameraPlayer";
       const video = document.createElement("video");
@@ -493,34 +490,97 @@
       mic.textContent = "Enable microphone";
       const close = document.createElement("button");
       close.textContent = "Close";
-      container.append(video, mic, close);
+      const status = document.createElement("p");
+      status.className = "player-status";
+      status.setAttribute("role", "status");
+      container.append(video, mic, close, status);
       document.querySelector(".main").prepend(container);
       let pc;
       let microphone;
-      async function connect(talk) {
-        if (pc) pc.close();
-        pc = new RTCPeerConnection();
-        pc.addTransceiver("video", {direction:"recvonly"});
-        if (talk) {
-          microphone = await navigator.mediaDevices.getUserMedia({audio:true});
-          microphone.getTracks().forEach(track => pc.addTrack(track, microphone));
-        } else pc.addTransceiver("audio", {direction:"recvonly"});
-        pc.ontrack = e => { video.srcObject = e.streams[0]; };
-        await pc.setLocalDescription(await pc.createOffer());
-        await new Promise(resolve => {
-          if (pc.iceGatheringState === "complete") resolve();
-          else pc.addEventListener("icegatheringstatechange", () => {
-            if (pc.iceGatheringState === "complete") resolve();
-          });
-        });
-        await pc.setRemoteDescription(await api("/api/webrtc?src=" + encodeURIComponent(device + "_hd"), pc.localDescription));
+      let closed = false;
+
+      function stopMicrophone() {
+        if (microphone) microphone.getTracks().forEach(track => track.stop());
+        microphone = null;
       }
-      mic.onclick = async () => {
-        try { await connect(true); mic.disabled = true; }
-        catch (e) { mic.textContent = e.message; }
+      closeCamera = () => {
+        closed = true;
+        if (pc) pc.close();
+        stopMicrophone();
+        container.remove();
+        closeCamera = null;
       };
-      close.onclick = () => { if (pc) pc.close(); if (microphone) microphone.getTracks().forEach(t => t.stop()); container.remove(); };
-      try { await connect(false); } catch(e) { mic.textContent = e.message; }
+      close.onclick = closeCamera;
+
+      async function connect(stream) {
+        const next = new RTCPeerConnection();
+        next.addTransceiver("video", {direction: "recvonly"});
+        if (stream) stream.getTracks().forEach(track => next.addTrack(track, stream));
+        else next.addTransceiver("audio", {direction: "recvonly"});
+        next.ontrack = e => { if (!closed) video.srcObject = e.streams[0]; };
+        try {
+          await next.setLocalDescription(await next.createOffer());
+          await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error("WebRTC connection timed out.")), 15000);
+            const ready = () => {
+              if (next.iceGatheringState === "complete") {
+                clearTimeout(timer);
+                next.removeEventListener("icegatheringstatechange", ready);
+                resolve();
+              }
+            };
+            next.addEventListener("icegatheringstatechange", ready);
+            ready();
+          });
+          await next.setRemoteDescription(await api("/api/webrtc?src=" + encodeURIComponent(device + "_hd"), next.localDescription));
+          if (closed) { next.close(); return; }
+          if (pc) pc.close();
+          pc = next;
+        } catch (error) {
+          next.close();
+          throw error;
+        }
+      }
+
+      mic.onclick = async () => {
+        if (microphone) {
+          mic.disabled = true;
+          try {
+            await connect(null);
+            stopMicrophone();
+            mic.textContent = "Enable microphone";
+            status.textContent = "Microphone off.";
+          } catch (error) { status.textContent = error.message; }
+          finally { mic.disabled = false; }
+          return;
+        }
+        if (!window.isSecureContext) {
+          status.textContent = "Microphone access requires HTTPS or http://localhost:8787 on the bridge computer. Open this page using a trusted HTTPS address, then try again.";
+          return;
+        }
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          status.textContent = "This browser does not provide microphone access. Check browser permissions and device settings.";
+          return;
+        }
+        mic.disabled = true;
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+          if (closed) { stream.getTracks().forEach(track => track.stop()); return; }
+          microphone = stream;
+          await connect(stream);
+          if (!closed) {
+            mic.textContent = "Disable microphone";
+            status.textContent = "Microphone on.";
+          }
+        } catch (error) {
+          stopMicrophone();
+          status.textContent = error.name === "NotAllowedError"
+            ? "Microphone permission was denied. Allow it in your browser settings and try again."
+            : "Could not enable microphone: " + error.message;
+        } finally { mic.disabled = false; }
+      };
+      try { await connect(null); }
+      catch (error) { status.textContent = "Could not open stream: " + error.message; }
     }
     $("btnUpdateDependencies").onclick = async () => {
       try { await api("/api/dependencies/update", {}); await tick(); }
@@ -528,11 +588,26 @@
     };
     $("btnQr").onclick = async () => {
       lastQrId = "";
-      render(await api("/api/qr/start", { region: $("region").value }));
+      try {
+        render(await api("/api/qr/start", { region: $("region").value }));
+        $("loginStatus").textContent = "";
+      } catch (e) { $("loginStatus").textContent = e.message; }
     };
     $("btnOut").onclick = async () => {
-      lastQrId = "";
-      render(await api("/api/logout", {}));
+      const button = $("btnOut");
+      button.disabled = true;
+      $("loginStatus").textContent = "Signing out…";
+      try {
+        const state = await api("/api/logout", {});
+        lastQrId = "";
+        $("password").value = "";
+        $("loginStatus").textContent = "Signed out.";
+        render(state);
+      } catch (e) {
+        $("loginStatus").textContent = "Sign out failed. " + e.message;
+      } finally {
+        button.disabled = false;
+      }
     };
     $("btnRefresh").onclick = async () => render(await api("/api/cameras/refresh", {}));
     $("btnYaml").onclick = () => navigator.clipboard.writeText(yamlText);

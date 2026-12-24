@@ -41,16 +41,17 @@ class MediaGateway:
                 streams[f"{device}_{quality}"] = f"rtsp://127.0.0.1:{port}{path}/{quality}?backchannel=1"
         if not streams:
             raise RuntimeError("Sign in and discover cameras first.")
+        webrtc_port = int(os.environ.get("TUYA_WEBRTC_PORT", "8555"))
         config = {
             "modules": ["api", "rtsp", "webrtc", "onvif", "mjpeg"],
             "api": {"listen": f"127.0.0.1:{API_PORT}",
                     "allow_paths": ["/onvif/", "/api/webrtc", "/api/frame.jpeg"]},
             "rtsp": {"listen": ":8556"},
-            "webrtc": {"listen": ":8555"},
+            "webrtc": {"listen": f":{webrtc_port}"},
             "streams": streams,
         }
         if host := os.environ.get("TUYA_WEBRTC_HOST"):
-            config["webrtc"]["candidates"] = [f"{host}:8555"]
+            config["webrtc"]["candidates"] = [f"{host}:{webrtc_port}"]
         with self.lock:
             if self.process and self.process.poll() is None and self.config == config:
                 return

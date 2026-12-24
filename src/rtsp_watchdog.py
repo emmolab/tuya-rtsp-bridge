@@ -46,13 +46,17 @@ def port_up() -> bool:
         s.close()
 
 
-def cameras() -> list[str]:
+def bridge_state() -> dict:
     try:
-        st = json.loads(urllib.request.urlopen("http://127.0.0.1:8787/api/state", timeout=5).read())
+        with urllib.request.urlopen("http://127.0.0.1:8787/api/state", timeout=5) as response:
+            return json.load(response)
     except Exception:
-        return []
+        return {}
+
+
+def cameras(state: dict) -> list[str]:
     out = []
-    for cam in st.get("cameras") or []:
+    for cam in state.get("cameras") or []:
         url = cam.get("rtspHd") or ""
         if "/hd" in url:
             name = url.rsplit("/", 2)[-2]
@@ -119,12 +123,15 @@ def restart_engine() -> None:
 
 
 def tick() -> None:
+    state = bridge_state()
+    if not state.get("loggedIn") or not (state.get("flags") or {}).get("rtsp"):
+        return
     if not port_up():
         log("8554 down → restart")
         restart_engine()
         return
     ff = ffmpeg()
-    cams = cameras()
+    cams = cameras(state)
     if not ff or len(cams) < 1:
         return
     ok = 0

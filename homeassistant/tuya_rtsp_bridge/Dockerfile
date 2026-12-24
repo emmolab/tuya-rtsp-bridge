@@ -27,7 +27,7 @@ ARG APP_VERSION
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        ca-certificates curl ffmpeg git python3 python3-pip \
+        ca-certificates curl ffmpeg git procps python3 python3-pip \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -54,6 +54,6 @@ ENV TUYA_BRIDGE_ROOT=/app \
     XDG_CONFIG_HOME=/config \
     PATH="/app/bin:${PATH}"
 
-EXPOSE 8787 8554 8555/tcp 8555/udp 8556
+EXPOSE 8787 8788 8554 8555/tcp 8555/udp 8556
 WORKDIR /data/tuya-rtsp-bridge
 CMD ["/run.sh"]

@@ -203,7 +203,7 @@ Names, local data, bundled licenses: [docs/legal.md](docs/legal.md).
 
 ### Password login, ONVIF and WebRTC
 
-Select your server region and enter the Smart Life account email, password and country calling code in the web UI. Australian accounts can select Australia, which uses the Central Europe server and calling code 61. Password login stores credentials in the bridge data directory for automatic session renewal. Sign out removes the saved credentials. The bridge UI listens on the local network and uses HTTP, so protect access to that network.
+Select your server region and enter the Smart Life account email, password and country calling code in the web UI. The Australia option uses the Central Europe server and calling code 61. Tuya also operates a Singapore server, which can be selected separately when the account is hosted there. Password login stores credentials in the bridge data directory for automatic session renewal when Tuya accepts the login. Tuya documents QR sign-in for the web camera service, and password login may be rejected for some accounts. Sign out removes the saved credentials. The bridge UI listens on the local network and uses HTTP, so protect access to that network.
 
 The camera card provides a WebRTC viewer and microphone control. Browser microphone access requires HTTPS or localhost, and talkback depends on the camera and its negotiated audio codec. ONVIF clients can use the device service URL shown in the UI. ONVIF profiles are available through the gateway on RTSP port 8556. WebRTC uses TCP and UDP port 8555. Docker Desktop installations may need `TUYA_WEBRTC_HOST` set to the host's reachable address.
 
@@ -215,3 +215,30 @@ Docker builds include go2rtc 1.10.0. For other installations, put go2rtc on PATH
 In a source checkout started with `launch.sh` or `launch.bat`, open the admin page and choose **Update Python dependencies**. The updater upgrades packages listed in `requirements.txt` inside the app's `.venv`. Its status appears on the page. Restart the app after a successful update.
 
 For Docker, rebuild and restart the image with `docker compose up -d --build`. For Docker Desktop, include `-f docker-compose.ports.yml` in that command. Home Assistant add-on installations update through the add-on. Packaged installations use a new installer release. These methods also update bundled components when the corresponding image or release changes.
+
+
+### Microphone access and HTTPS
+
+Browsers require a secure context for microphone access. Open the bridge at
+`http://localhost:8787` on the bridge computer, or serve the admin page over
+HTTPS using a certificate trusted by the browser. To enable the optional HTTPS
+listener, set `TUYA_HTTPS_CERT` and `TUYA_HTTPS_KEY` to the certificate and
+private-key paths, and restart the bridge. The default HTTPS port is 8788.
+Set `TUYA_HTTPS_PORT` to change it on a native installation.
+
+For Docker Compose, place the certificate and key in the existing `config`
+directory and set `TUYA_HTTPS_CERT=/config/cert.pem` and
+`TUYA_HTTPS_KEY=/config/key.pem` in the Compose environment. Ensure the
+container user can read the private key. Open `https://<certificate-host>:8788`
+with the hostname covered by the certificate. A trusted HTTPS reverse proxy can
+also be used. HTTPS is necessary for browser microphone permission on a LAN
+address, and talkback also depends on camera and audio codec support.
+
+The admin page generates a Frigate example with separate viewing and talk
+streams. In Frigate, select the two-way audio stream in the camera's Live view
+and use Frigate over HTTPS. The bridge's RTSP port must be reachable from
+Frigate. `127.0.0.1` in the Frigate input points to Frigate's own go2rtc
+restream. If Frigate and the bridge share a host, both use WebRTC port 8555
+by default. Set `TUYA_WEBRTC_PORT=8557` for the bridge, and expose TCP and
+UDP port 8557 when using Docker port mapping. This setting is separate from
+Frigate's WebRTC port.

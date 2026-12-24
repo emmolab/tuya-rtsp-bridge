@@ -38,6 +38,7 @@ _AUTH_FILE = "cloud_auth.json"
 _PROTECT_HOST = {
     "au": "protect-eu.ismartlife.me",
     "eu": "protect-eu.ismartlife.me",
+    "sg": "protect-sg.ismartlife.me",
     "we": "protect-we.ismartlife.me",
     "us": "protect-us.ismartlife.me",
     "ue": "protect-ue.ismartlife.me",

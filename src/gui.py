@@ -378,11 +378,7 @@ class BridgeGui(tk.Tk):
         self.cam_count.config(text=f"{len(cams)}  ·  {s.get('lanIp')}:{(s.get('rtsp') or {}).get('port')}")
         self._sync_cards(cams, bool(running))
 
-        y = t("yaml_empty")
-        if cams:
-            y = "mqtt:\n  enabled: false\n\ncameras:\n"
-            for cam in cams:
-                y += f"  {cam.get('frigateId')}:\n    ffmpeg:\n      inputs:\n        - path: {cam.get('rtspHd')}\n          roles: [detect, record]\n"
+        y = s.get("frigateConfig") or t("yaml_empty")
         cur = self.yaml.get("1.0", "end").strip()
         if cur != y.strip():
             self.yaml.delete("1.0", "end")
